@@ -39,7 +39,7 @@ import sys
 import time
 import cv2
 import numpy as np
-from typing import Any
+from typing import Any, Callable
 
 from .types import ProcessingMetadata, CompositionSegment
 from .presets import get_preset, validate_preset
@@ -226,6 +226,7 @@ def process_video(
     mode: str | None = "single",
     effects: list[str] | None = None,
     segment_duration_s: float | None = 0.5,
+    progress_cb: "Callable[..., None] | None" = None,
 ) -> ProcessingMetadata:
     """
     Process a video with Aftertrace visual effects.
@@ -256,6 +257,17 @@ def process_video(
     """
     start_time = time.time()
     metadata = ProcessingMetadata()
+
+    def report(**fields: Any) -> None:
+        """Publish real pipeline state. Never called with estimated values."""
+        if progress_cb is not None:
+            try:
+                progress_cb(**fields)
+            except Exception:
+                # Progress reporting must never be able to fail a render.
+                pass
+
+    report(phase="preparing")
 
     # Reset temporal-effect buffers so state never leaks between jobs.
     reset_stateful_effects()
@@ -442,7 +454,11 @@ def process_video(
         print(f"[process] Input: {in_width}x{in_height} -> processing at {width}x{height} "
               f"@ {fps:.1f}fps, {total_frames} frames")
         print(f"[process] Mode: {mode}, Preset: {preset_name}, overlay: {overlay_mode}")
-    
+
+        # Frame count is now genuinely known — publish it so the client can show
+        # a real denominator instead of a guess.
+        report(total_frames=total_frames, frame=0)
+
         # =========================================================================
         # STEP 2: Extract and analyze audio (only if an active effect spawns points)
         # =========================================================================
@@ -458,6 +474,7 @@ def process_video(
         audio_envelope = np.zeros(total_frames, dtype=np.float32)
 
         if needs_beats or needs_audio_level:
+            report(phase="analysing_audio")
             print("[process] Extracting audio...")
             audio_path, _ = extract_audio(source_path)
 
@@ -553,6 +570,7 @@ def process_video(
         analyzer = SourceAnalyzer(fps)
 
         print("[process] Processing frames...")
+        report(phase="rendering")
     
         while True:
             ret, frame = cap.read()
@@ -688,7 +706,16 @@ def process_video(
             # --- Update state ---
             prev_gray = gray.copy()
             frame_idx += 1
-        
+
+            # Publish real counters. Every 5 frames keeps the readout alive
+            # without making progress reporting a measurable cost.
+            if frame_idx % 5 == 0 or frame_idx == 1:
+                report(
+                    frame=frame_idx,
+                    tracks_active=len(tracker.get_alive_points()),
+                    features_held=analyzer.features_held,
+                )
+
             # Progress logging (every 30 frames)
             if frame_idx % 30 == 0:
                 progress = (frame_idx / total_frames) * 100
@@ -733,6 +760,7 @@ def process_video(
     # to load and broadly browser-compatible). Falls back to the raw mp4v file
     # if ffmpeg is unavailable.
     # =========================================================================
+    report(phase="encoding", frame=frame_idx)
     print("[process] Encoding output to H.264...")
     encode_h264(raw_output_path, output_path)
     if os.path.exists(raw_output_path):

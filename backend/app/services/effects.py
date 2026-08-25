@@ -3518,10 +3518,19 @@ def draw_point_cloud(
     bnorm = bright / 255.0
 
     # Subject isolation: real person mask when available, else brightness.
+    #
+    # The mask can also come back *empty* rather than absent — no person in
+    # frame, segmentation failing on unusual footage, an object or a landscape.
+    # Previously only `seg is None` fell back, so an empty mask produced an
+    # all-False subject and the function returned a pure black frame with no
+    # error. Treat "returned nothing useful" the same as "unavailable".
     seg = get_person_mask(frame)
+    subject = None
     if seg is not None:
-        subject = seg[GYi, GXi] > 110
-    else:
+        candidate = seg[GYi, GXi] > 110
+        if candidate.mean() > 0.005:  # at least ~0.5% of sample points
+            subject = candidate
+    if subject is None:
         subject = bright > min_bright
 
     # Density follows brightness (stable hash, so the face is consistent/detailed

@@ -1,38 +1,52 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { UploadZone } from "@/components/UploadZone";
-import { PresetPicker } from "@/components/PresetPicker";
+import { Observer } from "@/components/Observer";
+import { EffectBrowser } from "@/components/EffectBrowser";
+import { Instrument } from "@/components/Instrument";
+import { Working } from "@/components/Working";
 import { ResultPanel } from "@/components/ResultPanel";
 import { TipsSheet } from "@/components/TipsSheet";
-import { processVideo, type ProcessResponse } from "@/lib/api";
+import { renderVideo, type ProcessResponse, type RenderProgress } from "@/lib/api";
+import type { ModeId } from "@/lib/effects";
 
-// Long enough for a slow render on a big clip, short enough to not hang
-// forever if the backend or network genuinely drops the request.
-const REQUEST_TIMEOUT_MS = 6 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 8 * 60 * 1000;
 
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [preset, setPreset] = useState("blob_track");
   const [isLoading, setIsLoading] = useState(false);
+  const [progress, setProgress] = useState<RenderProgress | null>(null);
   const [result, setResult] = useState<ProcessResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isTipsOpen, setIsTipsOpen] = useState(false);
 
-  // Sequence / overlay mode state
-  const [mode, setMode] = useState<"single" | "sequence" | "overlay">("single");
+  // The instrument stays out of the way until asked for. Discovery first.
+  const [instrumentOpen, setInstrumentOpen] = useState(false);
+
+  const [mode, setMode] = useState<ModeId>("single");
   const [sequence, setSequence] = useState<string[]>([]);
   const [maxSlots, setMaxSlots] = useState(3);
   const [segmentDuration, setSegmentDuration] = useState(0.5);
 
-  // Tracks the in-flight request so a new submit can cancel a stale one, and
-  // so a stale response/error can't clobber state from a newer request.
   const abortRef = useRef<AbortController | null>(null);
-  const resultRef = useRef<HTMLDivElement | null>(null);
+  const instrumentRef = useRef<HTMLDivElement | null>(null);
+  const outputRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    return () => abortRef.current?.abort();
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const revealInstrument = useCallback(() => {
+    setInstrumentOpen(true);
+    requestAnimationFrame(() =>
+      instrumentRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    );
+  }, []);
+
+  // Choosing an effect in the browser arms the instrument with it.
+  const handleBrowserChange = useCallback((id: string) => {
+    setPreset(id);
+    setMode("single");
   }, []);
 
   const handleSubmit = async () => {
@@ -44,13 +58,13 @@ export default function Home() {
     const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     setIsLoading(true);
+    setProgress(null);
     setError(null);
     setValidationError(null);
     setResult(null);
 
-    // Move the viewport to the machine's output — the point of the interaction.
     requestAnimationFrame(() =>
-      resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+      outputRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
     );
 
     try {
@@ -59,11 +73,14 @@ export default function Home() {
           ? { mode, effects: sequence, segmentDuration }
           : null;
 
-      const response = await processVideo(
+      const response = await renderVideo(
         file,
         preset,
         false,
         multiConfig,
+        (p) => {
+          if (abortRef.current === controller) setProgress(p);
+        },
         controller.signal
       );
       if (abortRef.current !== controller) return;
@@ -71,12 +88,9 @@ export default function Home() {
     } catch (err) {
       if (abortRef.current !== controller) return;
       if (controller.signal.aborted) {
-        setError(
-          "The render was cancelled after six minutes. Try a shorter clip."
-        );
+        setError("The render was cancelled after eight minutes. Try a shorter clip.");
       } else {
-        const message =
-          err instanceof Error ? err.message : "Something went wrong.";
+        const message = err instanceof Error ? err.message : "Something went wrong.";
         if (message.includes("too heavy") || message.includes("too large")) {
           setValidationError(message);
         } else {
@@ -89,149 +103,122 @@ export default function Home() {
     }
   };
 
-  const handleFileSelect = (selectedFile: File) => {
-    setFile(selectedFile);
-    setValidationError(null);
-  };
+  const handleDestroyed = useCallback(() => setFile(null), []);
 
-  // The server copy is gone. Clear the staged file so the form returns to a
-  // clean state — but keep `result` so the panel can stay mounted and show the
-  // confirmation that the trace was destroyed.
-  const handleDestroyed = useCallback(() => {
-    setFile(null);
-  }, []);
-
-  const canSubmit =
-    file && !isLoading && (mode === "single" || sequence.length > 0);
-
+  const canSubmit = Boolean(
+    file && !isLoading && (mode === "single" || sequence.length > 0)
+  );
   const showOutput = Boolean(result || error || isLoading);
 
   return (
     <main className="min-h-dvh">
-      {/* ---------------------------------------------------------------- */}
-      {/* Masthead                                                          */}
-      {/* ---------------------------------------------------------------- */}
+      <Observer />
+
+      {/* Masthead -------------------------------------------------------- */}
       <header className="flex items-baseline justify-between border-b border-line px-6 py-5 md:px-10">
         <span className="font-mono text-xs uppercase tracking-[0.32em]">
           Aftertrace
         </span>
-        <span className="meta-label hidden sm:block">
-          Machine vision instrument
-        </span>
+        <span className="meta-label hidden sm:block">Machine vision study</span>
       </header>
 
-      {/* ---------------------------------------------------------------- */}
-      {/* ACT I — OBSERVED                                                  */}
-      {/* ---------------------------------------------------------------- */}
-      <section className="border-b border-line px-6 py-20 md:px-10 md:py-32">
-        <div className="animate-settle">
-          <h1
-            className="max-w-[16ch] text-[3.25rem] font-semibold leading-[0.92] tracking-tightest
-                       sm:text-7xl md:text-8xl lg:text-9xl"
-          >
-            What the machine keeps
-          </h1>
+      {/* ACT I — OBSERVED -------------------------------------------------- */}
+      <section className="border-b border-line px-6 py-24 md:px-10 md:py-36 lg:py-44">
+        <h1
+          className="max-w-[14ch] text-[3.5rem] font-semibold leading-[0.86] tracking-tightest
+                     sm:text-8xl md:text-9xl lg:text-[10rem] xl:text-[12rem]"
+        >
+          See what cameras see
+        </h1>
 
-          <div className="mt-12 grid gap-10 md:mt-16 md:grid-cols-12">
-            <p className="max-w-xl text-lg leading-relaxed text-grey-1 md:col-span-7 md:text-xl">
-              Give it a few seconds of footage. It will follow whatever it can
-              hold on to, frame by frame, and show you what survived — and what
-              it never understood in the first place.
-            </p>
-            <div className="md:col-span-4 md:col-start-9">
-              <p className="meta-label">Method</p>
-              <p className="meta mt-3 leading-relaxed">
-                Shi–Tomasi corner detection. Lucas–Kanade optical flow,
-                validated forwards and backwards. No recognition. No identity.
-                No database.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ---------------------------------------------------------------- */}
-      {/* ACT II — MACHINE: the instrument itself                           */}
-      {/* ---------------------------------------------------------------- */}
-      <section className="border-b border-line md:grid md:grid-cols-12">
-        {/* Source */}
-        <div className="border-b border-line px-6 py-10 md:col-span-5 md:border-b-0 md:border-r md:px-10 md:py-14">
-          <div className="flex items-baseline justify-between">
-            <p className="meta-label">01 — Source</p>
-          </div>
-          <div className="mt-6">
-            <UploadZone
-              onFileSelect={handleFileSelect}
-              file={file}
-              disabled={isLoading}
-              error={validationError}
-            />
-          </div>
-
-          <div className="mt-10 border-t border-line-soft pt-6">
-            <p className="meta-label">Retention</p>
-            <p className="mt-3 text-sm leading-relaxed text-grey-1">
-              Your upload is deleted as soon as it has been read. The rendered
-              result is held for 30 minutes so you can watch and download it,
-              then deleted automatically — you can also destroy it immediately.
-            </p>
-          </div>
-        </div>
-
-        {/* Transform */}
-        <div className="px-6 py-10 md:col-span-7 md:px-10 md:py-14">
-          <p className="meta-label">02 — Transform</p>
-          <div className="mt-6">
-            <PresetPicker
-              value={preset}
-              onChange={setPreset}
-              mode={mode}
-              onModeChange={setMode}
-              sequence={sequence}
-              onSequenceChange={setSequence}
-              maxSlots={maxSlots}
-              onMaxSlotsChange={setMaxSlots}
-              segmentDuration={segmentDuration}
-              onSegmentDurationChange={setSegmentDuration}
-              disabled={isLoading}
-            />
-          </div>
-
-          <div className="mt-10 border-t border-line-soft pt-6">
-            <button
-              onClick={handleSubmit}
-              disabled={!canSubmit}
-              className="btn btn-solid w-full sm:w-auto"
-            >
-              {isLoading ? "Working…" : "Create trace"}
-            </button>
-            <p className="meta mt-4 leading-relaxed">
-              Rendered frame by frame on the server. A few seconds of footage
-              takes a few seconds to a few minutes, depending on length and
-              resolution.
+        <div className="mt-14 grid gap-10 md:mt-20 md:grid-cols-12">
+          <p className="max-w-xl text-lg leading-relaxed text-grey-1 md:col-span-6 md:text-xl">
+            Not a filter. An instrument for looking at what a machine extracts
+            from a moving image — and what it never understood in the first
+            place.
+          </p>
+          <div className="md:col-span-4 md:col-start-9">
+            <p className="meta-label">Method</p>
+            <p className="meta mt-3 leading-relaxed">
+              Shi–Tomasi corner detection. Lucas–Kanade optical flow, validated
+              both directions. No recognition. No identity. No database.
             </p>
           </div>
         </div>
       </section>
 
-      {/* ---------------------------------------------------------------- */}
-      {/* ACT III — AFTERTRACE                                              */}
-      {/* ---------------------------------------------------------------- */}
-      <div ref={resultRef} className="scroll-mt-0">
-        {showOutput && (
-          <ResultPanel
-            result={result}
-            error={error}
-            isLoading={isLoading}
-            onOpenTips={() => setIsTipsOpen(true)}
-            onDestroyed={handleDestroyed}
+      {/* ACT II — DISCOVERY ------------------------------------------------ */}
+      <section className="border-b border-line">
+        <div className="flex items-baseline justify-between px-6 py-5 md:px-10">
+          <p className="meta-label">Vision systems</p>
+          <p className="meta hidden sm:block">
+            Hover a system to apply it to the same clip
+          </p>
+        </div>
+        <EffectBrowser
+          value={instrumentOpen ? preset : undefined}
+          onChange={handleBrowserChange}
+        />
+      </section>
+
+      {/* ACT III — CONTROL ------------------------------------------------- */}
+      <div ref={instrumentRef}>
+        {instrumentOpen ? (
+          <Instrument
+            file={file}
+            onFileSelect={(f) => {
+              setFile(f);
+              setValidationError(null);
+            }}
+            onClearFile={() => setFile(null)}
+            preset={preset}
+            onPresetChange={setPreset}
+            mode={mode}
+            onModeChange={setMode}
+            sequence={sequence}
+            onSequenceChange={setSequence}
+            maxSlots={maxSlots}
+            onMaxSlotsChange={setMaxSlots}
+            segmentDuration={segmentDuration}
+            onSegmentDurationChange={setSegmentDuration}
+            disabled={isLoading}
+            canSubmit={canSubmit}
+            onSubmit={handleSubmit}
+            error={validationError}
           />
+        ) : (
+          <section className="border-t border-line px-6 py-16 md:px-10 md:py-20">
+            <div className="flex flex-col justify-between gap-8 md:flex-row md:items-end">
+              <div className="max-w-xl">
+                <p className="meta-label">Your turn</p>
+                <p className="mt-4 text-2xl leading-tight tracking-tightest md:text-4xl">
+                  Run one of these over your own footage.
+                </p>
+              </div>
+              <button onClick={revealInstrument} className="btn btn-solid shrink-0">
+                Use my clip
+              </button>
+            </div>
+          </section>
         )}
       </div>
 
-      {/* ---------------------------------------------------------------- */}
-      {/* Colophon                                                          */}
-      {/* ---------------------------------------------------------------- */}
+      {/* ACT IV — REVELATION ----------------------------------------------- */}
+      <div ref={outputRef}>
+        {showOutput &&
+          (isLoading ? (
+            <Working progress={progress} />
+          ) : (
+            <ResultPanel
+              result={result}
+              error={error}
+              onOpenTips={() => setIsTipsOpen(true)}
+              onDestroyed={handleDestroyed}
+            />
+          ))}
+      </div>
+
+      {/* Colophon ---------------------------------------------------------- */}
       <footer className="border-t border-line px-6 py-10 md:px-10">
         <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-baseline">
           <p className="meta max-w-md leading-relaxed">

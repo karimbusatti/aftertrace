@@ -13,13 +13,22 @@ import cv2
 import logging
 logging.getLogger("moviepy").setLevel(logging.ERROR)
 
-# Handle moviepy import gracefully - may not be available on all platforms
+# MoviePy moved VideoFileClip out of `moviepy.editor` in 2.0. requirements.txt
+# pins `moviepy>=1.0.3`, which resolves to 2.x, so the 1.x-only import path was
+# failing and audio extraction was silently degrading to "no audio": zero beats
+# and a flat amplitude envelope for every audio-reactive effect.
+#
+# Try the modern path first, then the legacy one, so both major versions work.
 try:
-    from moviepy.editor import VideoFileClip
+    from moviepy import VideoFileClip  # moviepy >= 2.0
     MOVIEPY_AVAILABLE = True
 except ImportError:
-    MOVIEPY_AVAILABLE = False
-    VideoFileClip = None
+    try:
+        from moviepy.editor import VideoFileClip  # moviepy < 2.0
+        MOVIEPY_AVAILABLE = True
+    except ImportError:
+        MOVIEPY_AVAILABLE = False
+        VideoFileClip = None
 
 
 def _get_duration_opencv(video_path: str) -> float:
@@ -57,7 +66,10 @@ def extract_audio(video_path: str) -> tuple[str | None, float]:
         # claim the path between us picking a name and moviepy writing to it.
         fd, audio_path = tempfile.mkstemp(suffix=".wav")
         os.close(fd)
-        clip.audio.write_audiofile(audio_path, logger=None, verbose=False)
+        # `verbose` was removed in moviepy 2.0; `logger=None` silences both
+        # versions. Passing verbose= raised TypeError on 2.x, which the broad
+        # except below swallowed into "no audio".
+        clip.audio.write_audiofile(audio_path, logger=None)
         clip.close()
         
         return audio_path, duration

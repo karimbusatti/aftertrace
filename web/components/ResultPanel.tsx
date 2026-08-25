@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProcessResponse, DeletionReport } from "@/lib/api";
 import { getDownloadUrl, getTraceStatus, destroyTrace } from "@/lib/api";
 import {
-  contextNotes,
   getPersistenceBand,
   methodology,
   statDefinitions,
@@ -13,85 +12,8 @@ import {
 interface ResultPanelProps {
   result: ProcessResponse | null;
   error: string | null;
-  isLoading: boolean;
   onOpenTips: () => void;
   onDestroyed: () => void;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Working state                                                              */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Deliberately shows elapsed time and nothing else.
- *
- * The previous version invented stage names ("isolating subject", "encoding")
- * and a progress bar derived from a timer, with no connection to what the
- * backend was actually doing. The render is a single opaque call — we cannot
- * see inside it, so we do not pretend to.
- */
-function Working() {
-  const [elapsed, setElapsed] = useState(0);
-  const [noteIndex, setNoteIndex] = useState(() =>
-    Math.floor(Math.random() * contextNotes.length)
-  );
-
-  useEffect(() => {
-    const started = Date.now();
-    const id = setInterval(() => setElapsed((Date.now() - started) / 1000), 100);
-    return () => clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    const id = setInterval(
-      () => setNoteIndex((i) => (i + 1) % contextNotes.length),
-      9000
-    );
-    return () => clearInterval(id);
-  }, []);
-
-  const note = contextNotes[noteIndex];
-
-  return (
-    <section
-      className="relative overflow-hidden border-t border-line"
-      aria-live="polite"
-      aria-busy="true"
-    >
-      {/* A single scan line. The only motion, and it means "working". */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-x-0 top-0 h-px
-                   bg-gradient-to-r from-transparent via-white/50 to-transparent
-                   animate-scan"
-      />
-
-      <div className="px-6 py-16 md:px-10 md:py-24">
-        <p className="meta-label">Machine working</p>
-
-        <p className="mt-6 font-mono text-5xl tabular-nums tracking-tightest md:text-7xl">
-          {elapsed.toFixed(1)}
-          <span className="ml-2 text-lg text-grey-2 md:text-2xl">s</span>
-        </p>
-
-        <p className="meta mt-6 max-w-md leading-relaxed">
-          Reading the clip frame by frame. No progress estimate is shown because
-          the renderer does not report one.
-        </p>
-
-        <div className="mt-14 max-w-xl border-t border-line-soft pt-6">
-          <p className="meta-label">External context, not this clip</p>
-          <p
-            key={noteIndex}
-            className="animate-fade mt-4 text-sm leading-relaxed text-grey-1"
-          >
-            {note.text}
-          </p>
-          <p className="meta mt-3 text-grey-3">{note.source}</p>
-        </div>
-      </div>
-    </section>
-  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -268,7 +190,6 @@ function TraceLifecycle({
 export function ResultPanel({
   result,
   error,
-  isLoading,
   onOpenTips,
   onDestroyed,
 }: ResultPanelProps) {
@@ -281,8 +202,6 @@ export function ResultPanel({
     setDestroyed(true);
     onDestroyed();
   }, [onDestroyed]);
-
-  if (isLoading) return <Working />;
 
   if (error) {
     return (

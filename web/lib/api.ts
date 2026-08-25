@@ -111,13 +111,49 @@ export interface ApiError {
   detail: string;
 }
 
-export async function processVideo(
+/**
+ * Live render progress, straight from the pipeline.
+ *
+ * Null fields mean "not measured yet", never zero-as-placeholder. `frame` and
+ * `total_frames` are real counters from the decode loop.
+ */
+export interface RenderProgress {
+  job_id: string;
+  status: "queued" | "running" | "done" | "error";
+  phase: "queued" | "preparing" | "analysing_audio" | "rendering" | "encoding" | "done" | "error";
+  elapsed_seconds: number;
+  frame: number | null;
+  total_frames: number | null;
+  tracks_active: number | null;
+  features_held: number | null;
+  result?: ProcessResponse;
+  detail?: string;
+}
+
+export async function getProgress(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<RenderProgress | null> {
+  try {
+    const res = await fetch(`${API_URL}/progress/${jobId}`, { signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Submit a render. Returns as soon as the server accepts the job — the render
+ * itself runs in a worker thread and is watched via getProgress().
+ */
+export async function submitVideo(
   file: File,
   preset: string,
   overlayMode: boolean = false,
   multiConfig: { mode: "sequence" | "overlay"; effects: string[]; segmentDuration: number } | null = null,
   signal?: AbortSignal
-): Promise<ProcessResponse> {
+): Promise<{ job_id: string }> {
   const formData = new FormData();
   formData.append("file", file);
 
@@ -149,6 +185,54 @@ export async function processVideo(
   }
 
   return res.json();
+}
+
+/**
+ * Submit, then watch until the render finishes.
+ *
+ * `onProgress` receives real pipeline state as it arrives. Polling is used
+ * rather than SSE/WebSocket because the render is a single long job with a
+ * low-frequency readout — a 700ms poll is a handful of tiny requests, and it
+ * survives proxies and sleeping tabs without reconnection logic.
+ */
+export async function renderVideo(
+  file: File,
+  preset: string,
+  overlayMode: boolean,
+  multiConfig: { mode: "sequence" | "overlay"; effects: string[]; segmentDuration: number } | null,
+  onProgress: (p: RenderProgress) => void,
+  signal?: AbortSignal
+): Promise<ProcessResponse> {
+  const { job_id } = await submitVideo(file, preset, overlayMode, multiConfig, signal);
+
+  return new Promise<ProcessResponse>((resolve, reject) => {
+    const tick = async () => {
+      if (signal?.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+
+      const p = await getProgress(job_id, signal);
+
+      // A missed poll is not a failure — the next one usually succeeds.
+      if (p) {
+        onProgress(p);
+        if (p.status === "done" && p.result) {
+          resolve(p.result);
+          return;
+        }
+        if (p.status === "error") {
+          reject(new Error(p.detail || "Processing failed."));
+          return;
+        }
+      }
+
+      timer = setTimeout(tick, 700);
+    };
+
+    let timer = setTimeout(tick, 250);
+    signal?.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  });
 }
 
 /** Ask the server what it still holds for this job. */

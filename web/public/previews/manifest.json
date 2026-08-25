@@ -1,0 +1,26 @@
+{
+  "source": {
+    "video": "/previews/source.mp4",
+    "poster": "/previews/source.jpg",
+    "duration": 5.0,
+    "bytes": 149931
+  },
+  "point_cloud": {
+    "video": "/previews/point_cloud.mp4",
+    "poster": "/previews/point_cloud.jpg",
+    "duration": 5.0,
+    "bytes": 1063334
+  },
+  "signal_bloom": {
+    "video": "/previews/signal_bloom.mp4",
+    "poster": "/previews/signal_bloom.jpg",
+    "duration": 5.0,
+    "bytes": 645289
+  },
+  "codenet_overlay": {
+    "video": "/previews/codenet_overlay.mp4",
+    "poster": "/previews/codenet_overlay.jpg",
+    "duration": 5.0,
+    "bytes": 431510
+  }
+}

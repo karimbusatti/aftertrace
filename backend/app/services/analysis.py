@@ -112,6 +112,11 @@ class SourceAnalyzer:
 
     # -- public API -------------------------------------------------------
 
+    @property
+    def features_held(self) -> int:
+        """How many features the analyser is currently holding on to."""
+        return len(self._points)
+
     def observe(self, gray_full: np.ndarray, face_count: int | None = None) -> None:
         """Feed one frame of the source clip (grayscale, full processing size)."""
         gray = self._to_analysis_gray(gray_full)

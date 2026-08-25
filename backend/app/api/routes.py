@@ -2,18 +2,20 @@
 API routes for Aftertrace.
 """
 
+import asyncio
 import logging
 import uuid
 import tempfile
 from pathlib import Path
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from typing import Optional
 import cv2
 
 from app.services.process_video import process_video
 from app.services.presets import list_presets, PRESETS
 from app.services.lifecycle import TraceLifecycle, TRACE_TTL_SECONDS
+from app.services.jobs import registry
 
 logger = logging.getLogger("aftertrace")
 
@@ -228,46 +230,77 @@ async def process_video_endpoint(
         if limit_error:
             input_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail=limit_error["error"])
-        
-        # Process the video (also save re-encoded original for alternating playback)
-        metadata = process_video(
-            input_path=str(input_path),
-            output_path=str(output_path),
-            preset=preset,
-            overlay_mode=overlay_mode,
-            original_output_path=str(original_path),
-            composition=composition_list,
-            # New sequence mode params
-            mode=mode,
-            effects=effects_list,
-            segment_duration_s=segment_duration_s,
+
+        # ------------------------------------------------------------------
+        # Hand the render to a worker thread and return immediately.
+        #
+        # Rendering is heavy, blocking, CPU-bound OpenCV work. Running it
+        # inline in this coroutine blocked the whole event loop for the
+        # duration — nothing else could be served, including /health. It also
+        # meant the client learned nothing until the render finished, which is
+        # what forced the old UI to invent progress from a stopwatch.
+        # ------------------------------------------------------------------
+        registry.create(job_id)
+        original_filename = file.filename
+
+        def on_progress(**fields):
+            registry.update(job_id, status="running", **fields)
+
+        def run_render():
+            try:
+                metadata = process_video(
+                    input_path=str(input_path),
+                    output_path=str(output_path),
+                    preset=preset,
+                    overlay_mode=overlay_mode,
+                    original_output_path=str(original_path),
+                    composition=composition_list,
+                    mode=mode,
+                    effects=effects_list,
+                    segment_duration_s=segment_duration_s,
+                    progress_cb=on_progress,
+                )
+            except Exception as exc:
+                input_path.unlink(missing_ok=True)
+                output_path.unlink(missing_ok=True)
+                original_path.unlink(missing_ok=True)
+                logger.exception("processing failed for job %s", job_id)
+                registry.fail(
+                    job_id,
+                    "processing failed. try a different clip or a shorter one.",
+                )
+                return
+
+            # The upload has been fully read; it is no longer needed.
+            input_path.unlink(missing_ok=True)
+            has_original = original_path.exists()
+
+            # Start the server-side expiry clock only once there is something
+            # to expire.
+            expires_at = lifecycle.register(job_id)
+
+            registry.finish(job_id, {
+                "success": True,
+                "job_id": job_id,
+                "filename": original_filename,
+                "preset": preset,
+                "overlay_mode": overlay_mode,
+                "metadata": metadata.to_dict(),
+                "download_url": f"/download/{job_id}",
+                "original_download_url": f"/download/{job_id}/original" if has_original else None,
+                "expires_at": expires_at,
+                "expires_in_seconds": lifecycle.seconds_remaining(job_id),
+                "ttl_seconds": TRACE_TTL_SECONDS,
+            })
+
+        asyncio.create_task(asyncio.to_thread(run_render))
+
+        # 202: accepted, not finished. Poll /progress/{job_id}.
+        return JSONResponse(
+            status_code=202,
+            content={"job_id": job_id, "status": "queued", "poll": f"/progress/{job_id}"},
         )
-        
-        # Clean up input file
-        input_path.unlink(missing_ok=True)
-        
-        # Check if original was saved successfully
-        has_original = original_path.exists()
 
-        # Start the server-side expiry clock. From here the files are removed
-        # automatically even if this browser never comes back.
-        expires_at = lifecycle.register(job_id)
-
-        return {
-            "success": True,
-            "job_id": job_id,
-            "filename": file.filename,
-            "preset": preset,
-            "overlay_mode": overlay_mode,
-            "metadata": metadata.to_dict(),
-            "download_url": f"/download/{job_id}",
-            "original_download_url": f"/download/{job_id}/original" if has_original else None,
-            # Truthful lifecycle facts for the UI to display.
-            "expires_at": expires_at,
-            "expires_in_seconds": lifecycle.seconds_remaining(job_id),
-            "ttl_seconds": TRACE_TTL_SECONDS,
-        }
-        
     except HTTPException:
         # Let HTTPExceptions propagate (validation errors, etc.)
         raise
@@ -320,6 +353,21 @@ async def download_video(job_id: str):
         media_type="video/mp4",
         filename=f"aftertrace_{job_id}.mp4",
     )
+
+
+@router.get("/progress/{job_id}")
+async def job_progress(job_id: str):
+    """
+    Real render progress.
+
+    Every field is a measurement taken inside the pipeline — current frame,
+    total frames, live track count, features held by the analyser. Nothing is
+    interpolated or estimated. A field is null until it is genuinely known.
+    """
+    state = registry.get(job_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="Unknown job.")
+    return state.to_dict()
 
 
 @router.get("/trace/{job_id}")
