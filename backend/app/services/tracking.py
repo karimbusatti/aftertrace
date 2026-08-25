@@ -77,61 +77,6 @@ def detect_features(
     return points.astype(np.float32)
 
 
-def compute_trackability_score(
-    max_track_frames: int,
-    avg_lifespan: float,
-    total_points_spawned: int,
-    total_frames: int,
-    max_points_capacity: int,
-    life_frames_limit: int,
-) -> int:
-    """
-    Compute a 0-100 "trackability" score.
-    
-    Higher score = easier to track = more surveillance-vulnerable.
-    
-    The score combines three factors:
-    1. Longevity (40%): How long the longest track lasted relative to limit
-    2. Avg lifespan (30%): Average point survival relative to limit
-    3. Density (30%): How many points were spawned relative to capacity
-    
-    Args:
-        max_track_frames: Longest any point survived
-        avg_lifespan: Average age at death
-        total_points_spawned: Total points that were tracked
-        total_frames: Video length in frames
-        max_points_capacity: Max points allowed by preset
-        life_frames_limit: Max life per point allowed by preset
-    
-    Returns:
-        Integer score 0-100
-    """
-    if total_frames == 0 or life_frames_limit == 0:
-        return 0
-    
-    # Factor 1: Longevity - how close did the longest track get to the limit?
-    # If a point survived the full life_frames_limit, that's 100% for this factor
-    longevity_ratio = min(max_track_frames / life_frames_limit, 1.0)
-    
-    # Factor 2: Average lifespan - how well did points survive on average?
-    avg_lifespan_ratio = min(avg_lifespan / life_frames_limit, 1.0)
-    
-    # Factor 3: Density - how many points were spawned relative to video length?
-    # Expected: ~1 spawn event every 15 frames, ~30 points each = 2 points/frame capacity
-    # Normalize by frames and capacity
-    expected_spawns = total_frames / 15  # rough spawn frequency
-    density_ratio = min(total_points_spawned / (expected_spawns * 10 + 1), 1.0)
-    
-    # Weighted combination
-    score = (
-        longevity_ratio * 40 +      # 40% weight: longest track
-        avg_lifespan_ratio * 30 +   # 30% weight: average survival
-        density_ratio * 30          # 30% weight: point density
-    )
-    
-    return int(round(score))
-
-
 def track_points_lk(
     prev_gray: np.ndarray,
     curr_gray: np.ndarray,
@@ -174,7 +119,11 @@ class PointTracker:
     """
     Manages a collection of tracked points across frames.
     Handles spawning, tracking, aging, and pruning based on preset config.
-    Also collects surveillance stats for trackability analysis.
+
+    This tracker drives the VISUAL effects only. Its parameters come from the
+    chosen preset, so its statistics describe the effect, not the footage.
+    User-facing analysis lives in services/analysis.py, which runs with fixed
+    canonical parameters instead.
     """
     
     def __init__(self, preset: dict[str, Any]):
@@ -368,55 +317,3 @@ class PointTracker:
             if point.alive:
                 self._record_point_death(point)
                 point.alive = False
-    
-    def get_surveillance_stats(
-        self,
-        total_frames: int,
-        fps: float,
-        max_possible_points: int,
-        total_points_spawned: int,
-    ) -> dict:
-        """
-        Compute surveillance/trackability statistics.
-        
-        Args:
-            total_frames: Total frames in the video
-            fps: Frames per second (to convert frames to seconds)
-            max_possible_points: Max points that could be tracked (preset.max_points)
-            total_points_spawned: Actual count of points spawned during processing
-        
-        Returns:
-            dict with:
-                - max_continuous_tracking_frames: Longest any single point was tracked
-                - longest_track_seconds: Same, in seconds
-                - average_point_lifespan: Mean age at death
-                - trackability_score: 0-100 heuristic score
-        """
-        # Finalize any still-alive points
-        self.finalize_remaining_points()
-        
-        max_frames = self._max_age_seen
-        longest_seconds = max_frames / fps if fps > 0 else 0
-        
-        avg_lifespan = (
-            self._total_point_ages / self._total_points_died
-            if self._total_points_died > 0 else 0
-        )
-        
-        # Compute trackability score (0-100)
-        # Based on: point density + how long points survived
-        trackability = compute_trackability_score(
-            max_track_frames=max_frames,
-            avg_lifespan=avg_lifespan,
-            total_points_spawned=total_points_spawned,
-            total_frames=total_frames,
-            max_points_capacity=max_possible_points,
-            life_frames_limit=self.life_frames,
-        )
-        
-        return {
-            "max_continuous_tracking_frames": max_frames,
-            "longest_track_seconds": longest_seconds,
-            "average_point_lifespan": avg_lifespan,
-            "trackability_score": trackability,
-        }

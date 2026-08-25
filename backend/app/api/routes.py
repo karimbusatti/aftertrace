@@ -13,6 +13,7 @@ import cv2
 
 from app.services.process_video import process_video
 from app.services.presets import list_presets, PRESETS
+from app.services.lifecycle import TraceLifecycle, TRACE_TTL_SECONDS
 
 logger = logging.getLogger("aftertrace")
 
@@ -21,6 +22,10 @@ router = APIRouter()
 # Directory for temporary files
 TEMP_DIR = Path(tempfile.gettempdir()) / "aftertrace"
 TEMP_DIR.mkdir(exist_ok=True)
+
+# Server-side expiry for temp files. Runs regardless of whether the browser
+# ever calls /trace/{job_id} — see services/lifecycle.py.
+lifecycle = TraceLifecycle(TEMP_DIR)
 
 # Upload limits
 MAX_DURATION_SECONDS = 60.0
@@ -243,7 +248,11 @@ async def process_video_endpoint(
         
         # Check if original was saved successfully
         has_original = original_path.exists()
-        
+
+        # Start the server-side expiry clock. From here the files are removed
+        # automatically even if this browser never comes back.
+        expires_at = lifecycle.register(job_id)
+
         return {
             "success": True,
             "job_id": job_id,
@@ -253,6 +262,10 @@ async def process_video_endpoint(
             "metadata": metadata.to_dict(),
             "download_url": f"/download/{job_id}",
             "original_download_url": f"/download/{job_id}/original" if has_original else None,
+            # Truthful lifecycle facts for the UI to display.
+            "expires_at": expires_at,
+            "expires_in_seconds": lifecycle.seconds_remaining(job_id),
+            "ttl_seconds": TRACE_TTL_SECONDS,
         }
         
     except HTTPException:
@@ -263,8 +276,14 @@ async def process_video_endpoint(
         input_path.unlink(missing_ok=True)
         output_path.unlink(missing_ok=True)
         original_path.unlink(missing_ok=True)
-        
-        raise HTTPException(status_code=500, detail=str(e))
+
+        # Log the real exception server-side; return a generic message so we
+        # don't leak temp paths, library versions or stack details to clients.
+        logger.exception("processing failed for job %s", job_id)
+        raise HTTPException(
+            status_code=500,
+            detail="processing failed. try a different clip or a shorter one.",
+        ) from e
 
 
 @router.get("/download/{job_id}/original")
@@ -303,20 +322,38 @@ async def download_video(job_id: str):
     )
 
 
+@router.get("/trace/{job_id}")
+async def trace_status(job_id: str):
+    """
+    Report what actually still exists on the server for this job.
+
+    The UI uses this to show a truthful countdown instead of a vague promise.
+    """
+    files = lifecycle.job_files(job_id)
+    remaining = lifecycle.seconds_remaining(job_id)
+
+    return {
+        "job_id": job_id,
+        "exists_on_server": bool(files),
+        "file_count": len(files),
+        "bytes_on_server": sum(f.stat().st_size for f in files if f.exists()),
+        "expires_in_seconds": remaining,
+        "ttl_seconds": TRACE_TTL_SECONDS,
+    }
+
+
 @router.delete("/cleanup/{job_id}")
 async def cleanup_job(job_id: str):
-    """Clean up temporary files for a job."""
-    # Delete output file (always .mp4)
-    output_path = TEMP_DIR / f"{job_id}_output.mp4"
-    output_path.unlink(missing_ok=True)
-    
-    # Delete original file (for alternating playback)
-    original_path = TEMP_DIR / f"{job_id}_original.mp4"
-    original_path.unlink(missing_ok=True)
-    
-    # Delete input file (could be any video extension)
-    # Use glob to find any input file with this job_id
-    for input_file in TEMP_DIR.glob(f"{job_id}_input.*"):
-        input_file.unlink(missing_ok=True)
-    
-    return {"status": "cleaned"}
+    """
+    Destroy every server-side file for a job, and verify the deletion.
+
+    Returns what was actually removed. The response deliberately reports
+    verification separately from intent so the UI can only claim the trace is
+    destroyed when the filesystem confirms it.
+    """
+    report = lifecycle.destroy(job_id)
+
+    if report.failed:
+        logger.warning("cleanup incomplete for job %s: %s", job_id, report.failed)
+
+    return report.to_dict()

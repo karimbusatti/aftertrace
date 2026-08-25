@@ -67,11 +67,10 @@ class ProcessingMetadata:
     original_path: str = ""  # Path to compressed original for comparison
     preset_used: str = ""
     
-    # Surveillance stats (Phase 4)
-    max_continuous_tracking_frames: int = 0  # Longest a single point was tracked
-    longest_track_seconds: float = 0.0       # Same, converted to seconds
-    trackability_score: int = 0              # 0-100, higher = more trackable
-    people_detected: int = 0                 # Stub for now (future: face/pose detection)
+    # Machine analysis of the SOURCE clip (see services/analysis.py).
+    # Computed with fixed canonical parameters, independent of the chosen
+    # effect, so these describe the footage rather than the preset.
+    analysis: dict = field(default_factory=dict)
     
     # Composition mode (v2)
     segments_applied: list[dict] = field(default_factory=list)  # [{effect, start_frame, end_frame}, ...]
@@ -89,11 +88,8 @@ class ProcessingMetadata:
             "output_path": self.output_path,
             "original_path": self.original_path,
             "preset_used": self.preset_used,
-            # Surveillance stats
-            "max_continuous_tracking_frames": self.max_continuous_tracking_frames,
-            "longest_track_seconds": round(self.longest_track_seconds, 2),
-            "trackability_score": self.trackability_score,
-            "people_detected": self.people_detected,
+            # Preset-independent analysis of the source clip
+            "analysis": self.analysis,
             # Composition
             "segments_applied": self.segments_applied,
             "composition_mode": self.composition_mode,

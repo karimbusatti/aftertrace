@@ -45,6 +45,7 @@ from .types import ProcessingMetadata, CompositionSegment
 from .presets import get_preset, validate_preset
 from .audio import extract_audio, analyze_audio, get_spawn_frames, get_amplitude_envelope
 from .tracking import PointTracker
+from .analysis import SourceAnalyzer
 from .effects import draw_frame, reset_stateful_effects
 from .face_detection import FaceDetector
 from .encode import encode_h264, transcode_for_processing
@@ -545,7 +546,12 @@ def process_video(
         frame_idx = 0
         total_points_tracked = 0
         total_faces_detected = 0
-    
+
+        # Preset-independent analysis of the source clip. Runs on the same
+        # decoded frames (no second decode pass) but with its own canonical
+        # tracker, so the effect the user picked cannot change the numbers.
+        analyzer = SourceAnalyzer(fps)
+
         print("[process] Processing frames...")
     
         while True:
@@ -585,7 +591,16 @@ def process_video(
             if face_detector:
                 face_data = face_detector.detect(frame)
                 total_faces_detected = max(total_faces_detected, face_data["face_count"])
-        
+
+            # --- Source analysis (independent of the chosen effect) ---
+            # Pass the face count only when detection actually ran; otherwise
+            # None, so the analysis reports "not measured" instead of implying
+            # that zero faces were present.
+            analyzer.observe(
+                gray,
+                face_count=face_data["face_count"] if face_data else None,
+            )
+
             # Per-frame audio loudness (0..1) for audio-reactive effects.
             audio_level = float(audio_envelope[frame_idx]) if frame_idx < len(audio_envelope) else 0.0
 
@@ -748,47 +763,29 @@ def process_video(
             })
     
     # =========================================================================
-    # STEP 7: Compute surveillance stats
+    # STEP 7: Source analysis
     # =========================================================================
-    surveillance_stats = tracker.get_surveillance_stats(
-        total_frames=frame_idx,
-        fps=fps,
-        max_possible_points=preset_config.get("max_points", 150),
-        total_points_spawned=metadata.total_points_spawned,
-    )
-    
-    metadata.max_continuous_tracking_frames = surveillance_stats["max_continuous_tracking_frames"]
-    metadata.longest_track_seconds = surveillance_stats["longest_track_seconds"]
-    
-    # For text_mode effects (no point tracking), estimate trackability differently
-    if preset_config.get("text_mode") and metadata.total_points_spawned == 0:
-        # Base trackability on faces detected and frame content
-        if total_faces_detected > 0:
-            # Face detection gives high trackability
-            metadata.trackability_score = min(85, 50 + total_faces_detected * 15)
-            metadata.people_detected = total_faces_detected
-        else:
-            # Deterministic, content-based estimate: edge density of the last
-            # frame is a decent proxy for how much trackable structure the
-            # footage contains (same video -> same score, unlike the old
-            # random number).
-            if prev_gray is not None:
-                edge_ratio = float(cv2.Canny(prev_gray, 50, 150).mean()) / 255.0
-                metadata.trackability_score = int(np.clip(35 + edge_ratio * 280, 35, 65))
-            else:
-                metadata.trackability_score = 50
-            metadata.people_detected = 1
-        metadata.total_points_spawned = frame_idx * 10  # Fake stat for display
-    else:
-        metadata.trackability_score = surveillance_stats["trackability_score"]
-        # People detected: use face detection count if available
-        if face_detector and total_faces_detected > 0:
-            metadata.people_detected = total_faces_detected
-        else:
-            metadata.people_detected = 1 if metadata.total_points_spawned > 0 else 0
-    
+    # This comes entirely from SourceAnalyzer, which ran with fixed canonical
+    # parameters. It is NOT derived from the effect's tracker, so switching
+    # effects cannot move the numbers. Nothing here is padded or invented: if
+    # something was not measured we say so rather than substituting a guess.
+    metadata.analysis = analyzer.result()
+
+    # Face detection only runs when an effect asked for it. Saying "0 faces"
+    # when we never looked would be a claim we cannot support.
+    metadata.analysis["face_detection_ran"] = face_detector is not None
+    if face_detector is None:
+        metadata.analysis["peak_faces_visible"] = None
+        metadata.analysis["frames_with_face_visible"] = None
+        metadata.analysis["face_visible_ratio"] = None
+
+
+    _a = metadata.analysis
     print(f"[process] Done! {frame_idx} frames in {metadata.processing_time_seconds:.1f}s")
-    print(f"[process] Trackability: {metadata.trackability_score}/100, longest track: {metadata.longest_track_seconds:.1f}s")
+    print(f"[process] Visual persistence: {_a['visual_persistence']}/100 "
+          f"(median track {_a['median_track_seconds']}s, "
+          f"longest {_a['longest_track_seconds']}s, "
+          f"{_a['features_tracked_total']} features)")
     print(f"[process] Output: {output_path}")
     
     return metadata
