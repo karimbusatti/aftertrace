@@ -9,30 +9,40 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        // Black and white only. No accent token exists on purpose — if a
+        // component needs colour it must come from media or a real system
+        // state, not from the palette.
+        ink: "var(--ink)",
         surface: "var(--surface)",
-        "surface-raised": "var(--surface-raised)",
-        "surface-overlay": "var(--surface-overlay)",
-        accent: "var(--accent)",
-        "accent-soft": "var(--accent-soft)",
-        "text-primary": "var(--text-primary)",
-        "text-secondary": "var(--text-secondary)",
-        "text-muted": "var(--text-muted)",
-        danger: "var(--danger)",
-        success: "var(--success)",
-        warning: "var(--warning)",
+        "surface-high": "var(--surface-high)",
+        white: "var(--white)",
+        "grey-1": "var(--grey-1)",
+        "grey-2": "var(--grey-2)",
+        "grey-3": "var(--grey-3)",
+        alert: "var(--alert)",
+      },
+      borderColor: {
+        DEFAULT: "var(--line)",
+        line: "var(--line)",
+        "line-soft": "var(--line-soft)",
+        "line-faint": "var(--line-faint)",
       },
       fontFamily: {
-        display: ["Syne", "system-ui", "sans-serif"],
-        body: ["Syne", "system-ui", "sans-serif"],
-        mono: ["Space Mono", "ui-monospace", "monospace"],
+        // Set by next/font in layout.tsx.
+        sans: ["var(--font-grotesk)", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "monospace"],
+      },
+      letterSpacing: {
+        tightest: "-0.045em",
       },
       borderRadius: {
-        "4xl": "2rem",
+        // Square geometry. Radius only where it is functional.
+        none: "0",
+        DEFAULT: "0",
+        sm: "2px",
       },
-      animation: {
-        "fade-in": "fade-in 0.5s ease-out forwards",
-        "slide-up": "slide-up 0.6s ease-out forwards",
-        "pulse-glow": "pulse-glow 2s ease-in-out infinite",
+      transitionTimingFunction: {
+        mech: "cubic-bezier(0.22, 0.61, 0.36, 1)",
       },
     },
   },

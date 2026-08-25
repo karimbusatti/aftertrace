@@ -8,6 +8,35 @@ if (!process.env.NEXT_PUBLIC_API_URL && typeof window !== "undefined" && window.
   );
 }
 
+/**
+ * Machine analysis of the SOURCE clip.
+ *
+ * Computed by the backend with fixed canonical parameters, independent of the
+ * chosen effect — see backend/app/services/analysis.py. Face fields are `null`
+ * when face detection never ran, which is different from "no faces present".
+ */
+export interface SourceAnalysis {
+  /** 0-100 experimental measure of how stably generic image features persist. */
+  visual_persistence: number;
+  persistence_components: {
+    median_track_duration: number;
+    mean_track_duration: number;
+    feature_density: number;
+  };
+  features_tracked_total: number;
+  longest_track_seconds: number;
+  median_track_seconds: number;
+  mean_simultaneous_features: number;
+  analysis_frames: number;
+  /** Peak SIMULTANEOUS visible faces — not unique people, not identities. */
+  peak_faces_visible: number | null;
+  frames_with_face_visible: number | null;
+  face_visible_ratio: number | null;
+  face_detection_ran: boolean;
+  analysis_resolution_edge: number;
+  analysis_is_preset_independent: boolean;
+}
+
 export interface ProcessMetadata {
   // Basic stats
   frames_processed: number;
@@ -18,12 +47,9 @@ export interface ProcessMetadata {
   processing_time_seconds: number;
   output_path: string;
   preset_used: string;
-  
-  // Surveillance stats
-  max_continuous_tracking_frames: number;
-  longest_track_seconds: number;
-  trackability_score: number;
-  people_detected: number;
+
+  /** Preset-independent measurements of the source clip. */
+  analysis: SourceAnalysis;
 
   // Composition stats (v2)
   composition_mode?: boolean;
@@ -43,6 +69,32 @@ export interface ProcessResponse {
   metadata: ProcessMetadata;
   download_url: string;
   original_download_url: string | null;  // For alternating playback
+  /** Absolute unix time the server copy is swept. */
+  expires_at: number;
+  expires_in_seconds: number;
+  ttl_seconds: number;
+}
+
+/** What the server still holds for a job. Used for a truthful countdown. */
+export interface TraceStatus {
+  job_id: string;
+  exists_on_server: boolean;
+  file_count: number;
+  bytes_on_server: number;
+  expires_in_seconds: number | null;
+  ttl_seconds: number;
+}
+
+/**
+ * Result of destroying a trace. `verified_removed_from_server` is only true
+ * when the backend re-checked the filesystem and found nothing left — never
+ * claim destruction to the user without it.
+ */
+export interface DeletionReport {
+  job_id: string;
+  deleted: string[];
+  failed: string[];
+  verified_removed_from_server: boolean;
 }
 
 export interface Preset {
@@ -96,6 +148,31 @@ export async function processVideo(
     throw new Error(error.detail || `Request failed: ${res.status}`);
   }
 
+  return res.json();
+}
+
+/** Ask the server what it still holds for this job. */
+export async function getTraceStatus(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<TraceStatus | null> {
+  try {
+    const res = await fetch(`${API_URL}/trace/${jobId}`, { signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    // Network failure means we don't know the state — say nothing rather than
+    // guessing. Callers treat null as "unknown", never as "deleted".
+    return null;
+  }
+}
+
+/** Destroy the server copy. Throws on failure so the UI cannot claim success. */
+export async function destroyTrace(jobId: string): Promise<DeletionReport> {
+  const res = await fetch(`${API_URL}/cleanup/${jobId}`, { method: "DELETE" });
+  if (!res.ok) {
+    throw new Error(`Server refused the deletion request (${res.status}).`);
+  }
   return res.json();
 }
 

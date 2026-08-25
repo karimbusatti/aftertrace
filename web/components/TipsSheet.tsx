@@ -1,155 +1,131 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { tipsSections, getPersonalizedTips, getTrackingLevel } from "@/lib/copy";
+import { tipsSections, miscCopy } from "@/lib/copy";
 
 interface TipsSheetProps {
   isOpen: boolean;
   onClose: () => void;
-  trackabilityScore?: number;
 }
 
-export function TipsSheet({ isOpen, onClose, trackabilityScore }: TipsSheetProps) {
-  const sheetRef = useRef<HTMLDivElement>(null);
+const IMPACT_LABEL: Record<string, string> = {
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+};
+
+export function TipsSheet({ isOpen, onClose }: TipsSheetProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    if (!isOpen) return;
+
+    restoreFocusRef.current = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      // Keep focus inside the dialog while it is open.
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+        'button, a[href], [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
 
-    if (isOpen) {
-      document.addEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = "hidden";
-    }
+    document.addEventListener("keydown", onKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
 
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = "";
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      restoreFocusRef.current?.focus?.();
     };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
-  const personalizedTips = trackabilityScore !== undefined 
-    ? getPersonalizedTips(trackabilityScore) 
-    : null;
-  const trackingLevel = trackabilityScore !== undefined 
-    ? getTrackingLevel(trackabilityScore) 
-    : null;
-
   return (
-    <div className="fixed inset-0 z-[9999]">
-      <div 
-        className="absolute inset-0 bg-black/80 backdrop-blur-sm"
-        onClick={onClose}
-      />
-      
+    <div className="fixed inset-0 z-50">
       <div
-        ref={sheetRef}
-        className="absolute inset-x-0 bottom-0 max-h-[85vh] bg-surface-raised border-t border-white/10 rounded-t-3xl overflow-y-auto"
+        className="absolute inset-0 bg-ink/90"
+        onClick={onClose}
+        aria-hidden
+      />
+
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={miscCopy.tipsSheetTitle}
+        className="absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col
+                   border-l border-line bg-ink"
       >
-        {/* Header */}
-        <div className="sticky top-0 bg-surface-raised/95 backdrop-blur-sm border-b border-white/5 px-6 py-5 flex items-center justify-between z-10">
-          <div>
-            <h2 className="text-white text-xl font-semibold">
-              how to be less trackable
-            </h2>
-            <p className="text-text-muted text-sm mt-1">
-              practical tips for digital privacy
-            </p>
-          </div>
+        <div className="flex items-baseline justify-between border-b border-line px-6 py-5 md:px-8">
+          <h2 className="font-mono text-xs uppercase tracking-[0.28em]">
+            {miscCopy.tipsSheetTitle}
+          </h2>
           <button
+            ref={closeRef}
             onClick={onClose}
-            className="w-10 h-10 rounded-full bg-white/5 flex items-center justify-center text-text-secondary hover:text-white hover:bg-white/10 transition-colors"
+            className="meta transition-colors duration-200 hover:text-white"
           >
-            ✕
+            Close
           </button>
         </div>
 
-        <div className="p-6 space-y-8">
-          {/* Personalized tips */}
-          {personalizedTips && trackingLevel && (
-            <div className="bg-accent/5 border border-accent/20 rounded-2xl p-5">
-              <div className="flex items-center gap-3 mb-4">
-                <div className={`w-3 h-3 rounded-full ${
-                  trackingLevel.level === "high" ? "bg-danger" :
-                  trackingLevel.level === "medium" ? "bg-warning" : "bg-success"
-                }`} />
-                <span className="text-white font-medium">
-                  your score: {trackabilityScore}%
-                </span>
-              </div>
-              <p className="text-text-secondary mb-4">
-                {trackingLevel.message}
-              </p>
-              <ul className="space-y-3">
-                {personalizedTips.map((tip, idx) => (
-                  <li key={idx} className="flex items-start gap-3 text-text-secondary">
-                    <span className="text-accent font-mono text-sm mt-0.5">
-                      {String(idx + 1).padStart(2, "0")}
-                    </span>
-                    <span>{tip}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+        <div className="flex-1 overflow-y-auto px-6 py-10 md:px-8">
+          <p className="max-w-lg text-sm leading-relaxed text-grey-1">
+            General guidance on reducing what cameras and image pipelines can
+            take from you. This is background reading, not a finding about your
+            clip.
+          </p>
 
-          {/* General tips sections */}
-          {tipsSections.map((section) => (
-            <div key={section.id}>
-              <div className="flex items-center gap-3 mb-1">
-                <span className="text-xl" aria-hidden>{section.icon}</span>
-                <h3 className="text-white font-semibold text-lg">
+          <div className="mt-12 space-y-14">
+            {tipsSections.map((section) => (
+              <section key={section.id}>
+                <h3 className="text-2xl font-semibold tracking-tightest">
                   {section.title}
                 </h3>
-              </div>
-              <p className="text-text-muted text-sm mb-4 leading-relaxed">
-                {section.intro}
-              </p>
-              <ul className="space-y-2.5">
-                {section.tips.map((tip, idx) => (
-                  <li
-                    key={idx}
-                    className="flex items-start gap-3 text-text-secondary bg-white/[0.02] rounded-xl px-3 py-2.5 border border-white/5"
-                  >
-                    <ImpactDot impact={tip.impact} />
-                    <span className="leading-relaxed text-sm">{tip.text}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
+                <p className="mt-2 text-sm leading-relaxed text-grey-2">
+                  {section.intro}
+                </p>
 
-          {/* Footer note */}
-          <div className="border-t border-white/5 pt-6 text-center space-y-2">
-            <div className="flex items-center justify-center gap-4 text-[11px] text-text-muted">
-              <span className="flex items-center gap-1.5"><Dot color="bg-danger" /> high impact</span>
-              <span className="flex items-center gap-1.5"><Dot color="bg-warning" /> medium</span>
-              <span className="flex items-center gap-1.5"><Dot color="bg-text-muted" /> nice to have</span>
-            </div>
-            <p className="text-text-muted text-sm">
-              your video was deleted from our servers after processing
-            </p>
+                <ul className="mt-6">
+                  {section.tips.map((tip) => (
+                    <li
+                      key={tip.text}
+                      className="grid grid-cols-[4.5rem_1fr] gap-4 border-t border-line-soft py-4"
+                    >
+                      <span className="meta-label pt-1">
+                        {IMPACT_LABEL[tip.impact]}
+                      </span>
+                      <span className="text-sm leading-relaxed text-grey-1">
+                        {tip.text}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
           </div>
         </div>
       </div>
     </div>
-  );
-}
-
-function Dot({ color }: { color: string }) {
-  return <span className={`inline-block w-2 h-2 rounded-full ${color}`} />;
-}
-
-function ImpactDot({ impact }: { impact: "high" | "medium" | "low" }) {
-  const color =
-    impact === "high" ? "bg-danger" : impact === "medium" ? "bg-warning" : "bg-text-muted";
-  return (
-    <span
-      className={`mt-1.5 shrink-0 w-2 h-2 rounded-full ${color}`}
-      title={`${impact} impact`}
-      aria-label={`${impact} impact`}
-    />
   );
 }

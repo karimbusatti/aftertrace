@@ -1,3 +1,133 @@
+/*
+  Product language.
+
+  Two rules govern this file:
+
+  1. Anything presented as a finding must be something Aftertrace actually
+     measured. Aftertrace tracks generic corner features with optical flow and,
+     for some effects, detects that a face is present. It does not recognise
+     faces, identify people, match identities, or analyse gait.
+
+  2. Broader surveillance context is legitimate and interesting, but it must be
+     clearly separated from our own output so the two are never confused.
+*/
+
+// ---------------------------------------------------------------------------
+// WHAT THIS RUN ACTUALLY MEASURED
+// ---------------------------------------------------------------------------
+
+export const methodology = {
+  title: "Method",
+  summary:
+    "Aftertrace detects high-contrast corner features and follows them between frames with Lucas–Kanade optical flow, validated in both directions. Persistence is how long those features survive.",
+  measures: [
+    "How long individual image features can be followed before they are lost.",
+    "How many features the clip supports at once.",
+    "Whether a face is present in frame, when an effect requests face detection.",
+  ],
+  doesNotMeasure: [
+    "Who anyone is. No identity matching, no face recognition, no database.",
+    "Gait, body shape, age, gender or emotion.",
+    "Whether a real surveillance system could identify you.",
+  ],
+  caveat:
+    "Persistence is an experimental in-house measure, not a standard. It is sensitive to resolution and compression by roughly ±5 points, so treat it as a coarse band rather than an exact figure.",
+};
+
+/** Bands for the persistence score. Deliberately descriptive, not predictive. */
+export function getPersistenceBand(score: number): {
+  label: string;
+  reading: string;
+} {
+  if (score >= 66) {
+    return {
+      label: "High persistence",
+      reading:
+        "Features in this clip stayed followable for long stretches. Stable framing, steady light and firm edges all make optical flow's job easier.",
+    };
+  }
+  if (score >= 33) {
+    return {
+      label: "Moderate persistence",
+      reading:
+        "Features held for a while, then broke. Movement, occlusion or changing light kept interrupting the tracker.",
+    };
+  }
+  return {
+    label: "Low persistence",
+    reading:
+      "Features were lost quickly. Motion blur, low contrast or rapid change kept the tracker from holding on to anything for long.",
+  };
+}
+
+/** Factual descriptions of each displayed statistic. Shown on demand. */
+export const statDefinitions: Record<string, string> = {
+  persistence:
+    "Experimental 0–100 measure combining median feature lifetime, mean feature lifetime and feature density. Computed from the source clip with fixed settings, independent of the effect you chose.",
+  features:
+    "Total number of distinct corner features the tracker followed across the clip. Not people, not objects — corners.",
+  longest:
+    "The longest a single feature survived before the tracker lost it.",
+  median:
+    "The median feature lifetime. Half of all features lasted longer than this, half shorter.",
+  faces:
+    "The highest number of faces visible in any single frame. This is a peak simultaneous count, not a count of unique people, and no identity is computed.",
+  frames: "Frames read and rendered.",
+};
+
+// ---------------------------------------------------------------------------
+// BROADER CONTEXT — explicitly not our findings
+// ---------------------------------------------------------------------------
+
+export interface ContextNote {
+  text: string;
+  source: string;
+}
+
+/**
+ * Shown while a clip renders, and framed in the UI as external context.
+ * Each carries a source so it can be checked. These describe what the field
+ * can do — not what this tool did.
+ */
+export const contextNotes: ContextNote[] = [
+  {
+    text: "Face recognition error rates vary sharply across demographic groups, with the highest false-match rates measured for West and East African and East Asian faces.",
+    source: "NIST FRVT Part 3: Demographic Effects, 2019",
+  },
+  {
+    text: "Optical flow, the technique running in this tool, is one of the oldest building blocks of motion analysis — published in 1981 and still in use.",
+    source: "Lucas & Kanade, IJCAI 1981",
+  },
+  {
+    text: "The EU AI Act designates untargeted scraping of facial images to build recognition databases as a prohibited practice.",
+    source: "Regulation (EU) 2024/1689, Article 5",
+  },
+  {
+    text: "A face template derived from an image is biometric data under GDPR, and carries special-category protection.",
+    source: "GDPR Article 9",
+  },
+  {
+    text: "Gait can function as a biometric identifier at distances where a face is unreadable, though accuracy drops sharply with clothing and surface changes.",
+    source: "Reviewed in Nixon & Carter, Proc. IEEE 2006",
+  },
+  {
+    text: "Automatic number plate readers log time and location for every passing vehicle, not only those under suspicion.",
+    source: "US GAO-t-GGD-98-27 and successor audits",
+  },
+  {
+    text: "Deleting a photo from a service does not reliably remove copies already taken by caches, backups or third-party scrapers.",
+    source: "Widely documented; see FTC guidance on data deletion",
+  },
+  {
+    text: "Live facial recognition deployments have been challenged in court in several jurisdictions on privacy and equality grounds.",
+    source: "R (Bridges) v South Wales Police, EWCA Civ 1058, 2020",
+  },
+];
+
+// ---------------------------------------------------------------------------
+// REDUCING WHAT CAMERAS CAN TAKE
+// ---------------------------------------------------------------------------
+
 export interface TipItem {
   text: string;
   impact: "high" | "medium" | "low";
@@ -6,7 +136,6 @@ export interface TipItem {
 export interface TipSection {
   id: string;
   title: string;
-  icon: string;
   intro: string;
   tips: TipItem[];
 }
@@ -14,139 +143,51 @@ export interface TipSection {
 export const tipsSections: TipSection[] = [
   {
     id: "devices",
-    title: "Lock down your devices",
-    icon: "📱",
-    intro: "The camera you carry is the one watching you most. Start here.",
+    title: "Devices",
+    intro: "The camera you carry records more than any camera you pass.",
     tips: [
-      { text: "Audit camera & mic permissions: Settings → Privacy. Revoke access from every app that doesn't strictly need it.", impact: "high" },
-      { text: "Set location to \"While Using\", never \"Always\". Most apps don't need your background location at all.", impact: "high" },
-      { text: "Turn off photo cloud sync, or use end-to-end encrypted storage. Faceprints get built from cloud libraries.", impact: "medium" },
-      { text: "Strip EXIF metadata before sharing, photos carry GPS coordinates, device IDs and timestamps.", impact: "medium" },
-      { text: "Physically cover the front camera when idle. Low-tech, unbeatable.", impact: "low" },
+      { text: "Audit camera, microphone and location permissions. Revoke anything that does not strictly need them.", impact: "high" },
+      { text: "Set location to “while using”, never “always”.", impact: "high" },
+      { text: "Turn off photo cloud sync, or move to end-to-end encrypted storage.", impact: "medium" },
+      { text: "Strip EXIF before sharing. Photos carry GPS coordinates, device identifiers and timestamps.", impact: "medium" },
+      { text: "Cover the front camera when idle.", impact: "low" },
     ],
   },
   {
     id: "public",
-    title: "Move through public space",
-    icon: "🚶",
-    intro: "Cameras read your face, your walk, and your routine. Break the pattern.",
+    title: "Public space",
+    intro: "Automated systems reward predictability. Interrupt it.",
     tips: [
-      { text: "Break up facial geometry: brimmed hats, bulky frames, and asymmetric hair defeat many detectors.", impact: "high" },
-      { text: "Vary your routes and timing. Pattern-of-life tracking links you across cameras by predictability.", impact: "high" },
-      { text: "Don't look up at cameras. A clean frontal frame is exactly what recognition wants.", impact: "medium" },
-      { text: "Reflective or IR-blocking eyewear can wash out your face on IR-sensitive cameras.", impact: "medium" },
-      { text: "Pay cash where it matters. Payment data ties a face to an identity instantly.", impact: "low" },
+      { text: "Brimmed hats and bulky frames break the facial geometry many detectors rely on.", impact: "high" },
+      { text: "Vary routes and timing. Pattern-of-life analysis links you across cameras through routine.", impact: "high" },
+      { text: "A clean frontal frame is the easiest input to work with. Avoid giving one.", impact: "medium" },
+      { text: "Pay cash where it matters. Payment records tie a face to a name.", impact: "low" },
     ],
   },
   {
     id: "digital",
-    title: "Shrink your digital trail",
-    icon: "🌐",
-    intro: "Every public photo of your face is training data for someone's model.",
+    title: "Digital trail",
+    intro: "Public images of your face are training data for somebody.",
     tips: [
-      { text: "Lock down or remove public face photos. Reverse image search links profiles in seconds.", impact: "high" },
-      { text: "Use a different photo, handle, and email per service. Linkability is what makes you trackable.", impact: "high" },
-      { text: "Kill geotags, check-ins, and location tags. They reconstruct your movements after the fact.", impact: "medium" },
-      { text: "Opt out of data brokers (Clearview, PimEyes, etc. honor removal requests in many regions).", impact: "medium" },
-      { text: "Assume anything posted is permanent and scrapable, even after you delete it.", impact: "low" },
+      { text: "Lock down or remove public face photos. Reverse image search links profiles quickly.", impact: "high" },
+      { text: "Use a different photo, handle and email per service. Linkability is what makes you findable.", impact: "high" },
+      { text: "Remove geotags and check-ins. They reconstruct movement after the fact.", impact: "medium" },
+      { text: "Submit removal requests to data brokers and face-search services. Many honour them.", impact: "medium" },
     ],
   },
   {
-    id: "awareness",
-    title: "Know the threat model",
-    icon: "🧠",
-    intro: "You can't opt out of everything, so spend effort where it counts.",
+    id: "model",
+    title: "Threat model",
+    intro: "You cannot opt out of everything. Spend effort where it counts.",
     tips: [
-      { text: "Most surveillance is automated logging, not a person watching. The risk is the permanent record.", impact: "high" },
-      { text: "Your faceprint can't be changed like a password. Protect it like one you can never reset.", impact: "high" },
-      { text: "Gait, posture, tattoos, and clothing are all secondary identifiers when your face is hidden.", impact: "medium" },
-      { text: "Voice is biometric too, assume always-on mics can fingerprint how you speak.", impact: "medium" },
-      { text: "The goal isn't invisibility. It's raising the cost of tracking until you're not worth it.", impact: "low" },
+      { text: "Most surveillance is automated logging, not a person watching. The permanent record is the risk.", impact: "high" },
+      { text: "A face template cannot be reissued like a password.", impact: "high" },
+      { text: "Voice is biometric too. Assume always-on microphones can fingerprint how you speak.", impact: "medium" },
+      { text: "The goal is not invisibility. It is raising the cost of tracking.", impact: "low" },
     ],
   },
 ];
 
-// Rotating facts shown while a clip is processing. (No em dashes.)
-export const surveillanceFacts: string[] = [
-  "Modern face recognition can identify you from a single frame, even partially turned or in a crowd.",
-  "The way you walk is nearly as unique as a fingerprint, and trackable from low resolution CCTV at a distance.",
-  "Most public faceprint databases were built by scraping photos people posted publicly, including yours.",
-  "Live facial recognition can scan thousands of faces a minute and flag matches in real time.",
-  "Features around your eyes stay identifiable even when you are wearing a mask.",
-  "Once your faceprint is in a database, you cannot change it like a password. It is permanent.",
-  "Some retailers track how long you look at a product and link your visits across different stores.",
-  "Border and airport systems increasingly match your live face to your passport photo automatically.",
-  "Emotion detection AI claims to read your mood from micro expressions, and it is frequently wrong.",
-  "Citywide camera networks can hand a single person off from one camera to the next, automatically.",
-  "Even blurred or pixelated faces can sometimes be reconstructed by AI upscalers.",
-  "Your phone can be fingerprinted and tied to your face through tagged photos you never uploaded.",
-  "A face only needs to be a few dozen pixels wide for some systems to attempt a match.",
-  "Recognition models keep working in the dark using infrared and near infrared camera feeds.",
-  "Your unique pattern of veins, freckles, and skin texture can be enough to tell you apart.",
-  "Many doorbell and dashcam clips are uploaded to clouds that allow third party face search.",
-  "Social platforms can detect faces in the background of other people's photos and tag you.",
-  "3D face maps from phone unlock sensors describe the exact geometry of your face.",
-  "Gait, body shape, and clothing let systems re identify you after your face leaves the frame.",
-  "Training a model to recognize you can take as few as a handful of clear images.",
-  "Optical flow lets a camera track exactly how every part of you moves between frames.",
-  "A point cloud turns your body into thousands of 3D coordinates that can be stored forever.",
-  "Crowd cameras can count, track, and follow individuals through a packed venue in real time.",
-  "Number plate readers log where your car has been, building a timeline of your movements.",
-  "Wifi and bluetooth signals from your phone can track your path through a building without a camera.",
-  "Smart billboards can detect your age, gender, and attention, then change the ad just for you.",
-  "Thermal cameras can pick out a person in total darkness from their body heat alone.",
-  "Depth sensors see the shape of your face even behind a flat photo, so pictures cannot fool them.",
-  "Your typing rhythm and how you hold your phone can identify you without any camera at all.",
-  "Deleting a photo rarely deletes the copies that backups, caches, and scrapers already made.",
-  "The more unique your look, the easier you are to single out in a crowd of faces.",
-];
-
-export function getPersonalizedTips(score: number): string[] {
-  if (score >= 70) {
-    return [
-      "Your video has high trackability. Multiple clear frames of identifying features.",
-      "Consider recording in lower light or with partial face occlusion.",
-      "Reduce motion stability, smooth, predictable movement is easier to track.",
-      "Avoid static backgrounds that make subject isolation trivial.",
-    ];
-  } else if (score >= 40) {
-    return [
-      "Moderate trackability. Some frames contain clear identifying features.",
-      "Quick movements and partial occlusions are working in your favor.",
-      "Consider more dynamic backgrounds to complicate subject extraction.",
-      "Environmental noise (other people, movement) helps obscure you.",
-    ];
-  } else {
-    return [
-      "Low trackability. This video would be challenging to process automatically.",
-      "Motion blur, occlusions, or poor lighting are reducing detection confidence.",
-      "This is the baseline to aim for when privacy matters.",
-      "Remember: even low trackability isn't zero. Persistent surveillance accumulates.",
-    ];
-  }
-}
-
-export function getTrackingLevel(score: number): { level: string; message: string } {
-  if (score >= 70) {
-    return {
-      level: "high",
-      message: "High trackability. You'd be easy to identify and follow in this footage.",
-    };
-  } else if (score >= 40) {
-    return {
-      level: "medium", 
-      message: "Moderate trackability. Some identifying features are visible, but not consistently.",
-    };
-  } else {
-    return {
-      level: "low",
-      message: "Low trackability. Automated systems would struggle with this footage.",
-    };
-  }
-}
-
 export const miscCopy = {
-  processingHint: "Frame-by-frame analysis takes about 30 seconds",
-  tipsSheetTitle: "Reduce your footprint",
-  privacyNote: "No data stored · Deleted after download",
+  tipsSheetTitle: "Reducing what cameras take",
 };

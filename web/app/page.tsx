@@ -1,14 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { UploadZone } from "@/components/UploadZone";
 import { PresetPicker } from "@/components/PresetPicker";
 import { ResultPanel } from "@/components/ResultPanel";
 import { TipsSheet } from "@/components/TipsSheet";
 import { processVideo, type ProcessResponse } from "@/lib/api";
 
-// Long enough for a slow render on a big clip, short enough to not hang forever
-// if the backend or network genuinely drops the request.
+// Long enough for a slow render on a big clip, short enough to not hang
+// forever if the backend or network genuinely drops the request.
 const REQUEST_TIMEOUT_MS = 6 * 60 * 1000;
 
 export default function Home() {
@@ -19,16 +19,17 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isTipsOpen, setIsTipsOpen] = useState(false);
-  
+
   // Sequence / overlay mode state
-  const [mode, setMode] = useState<'single' | 'sequence' | 'overlay'>('single');
+  const [mode, setMode] = useState<"single" | "sequence" | "overlay">("single");
   const [sequence, setSequence] = useState<string[]>([]);
-  const [maxSlots, setMaxSlots] = useState(3); // Default 3 slots, can choose 2-5
-  const [segmentDuration, setSegmentDuration] = useState(0.5); // Default 0.5s per segment
+  const [maxSlots, setMaxSlots] = useState(3);
+  const [segmentDuration, setSegmentDuration] = useState(0.5);
 
   // Tracks the in-flight request so a new submit can cancel a stale one, and
   // so a stale response/error can't clobber state from a newer request.
   const abortRef = useRef<AbortController | null>(null);
+  const resultRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => abortRef.current?.abort();
@@ -47,24 +48,36 @@ export default function Home() {
     setValidationError(null);
     setResult(null);
 
-    try {
-      // Build multi-effect config for sequence (alternate) or overlay (stack).
-      const multiConfig = (mode === 'sequence' || mode === 'overlay') ? {
-        mode,
-        effects: sequence,
-        segmentDuration: segmentDuration,
-      } : null;
+    // Move the viewport to the machine's output — the point of the interaction.
+    requestAnimationFrame(() =>
+      resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    );
 
-      const response = await processVideo(file, preset, false, multiConfig, controller.signal);
-      if (abortRef.current !== controller) return; // a newer request has since started
+    try {
+      const multiConfig =
+        mode === "sequence" || mode === "overlay"
+          ? { mode, effects: sequence, segmentDuration }
+          : null;
+
+      const response = await processVideo(
+        file,
+        preset,
+        false,
+        multiConfig,
+        controller.signal
+      );
+      if (abortRef.current !== controller) return;
       setResult(response);
     } catch (err) {
-      if (abortRef.current !== controller) return; // a newer request has since started
+      if (abortRef.current !== controller) return;
       if (controller.signal.aborted) {
-        setError("That took too long and was cancelled — try again, maybe with a shorter clip.");
+        setError(
+          "The render was cancelled after six minutes. Try a shorter clip."
+        );
       } else {
-        const message = err instanceof Error ? err.message : "Something went wrong";
-        if (message.includes("too heavy") || message.includes("under 20 seconds")) {
+        const message =
+          err instanceof Error ? err.message : "Something went wrong.";
+        if (message.includes("too heavy") || message.includes("too large")) {
           setValidationError(message);
         } else {
           setError(message);
@@ -81,115 +94,164 @@ export default function Home() {
     setValidationError(null);
   };
 
-  const canSubmit = file && !isLoading && (mode === 'single' || sequence.length > 0);
-  // 'sequence' and 'overlay' both pick a list of effects; 'overlay' stacks them.
+  // The server copy is gone. Clear the staged file so the form returns to a
+  // clean state — but keep `result` so the panel can stay mounted and show the
+  // confirmation that the trace was destroyed.
+  const handleDestroyed = useCallback(() => {
+    setFile(null);
+  }, []);
+
+  const canSubmit =
+    file && !isLoading && (mode === "single" || sequence.length > 0);
+
+  const showOutput = Boolean(result || error || isLoading);
 
   return (
-    <main className="min-h-dvh flex flex-col">
-      {/* Header */}
-      <header className="px-6 py-6">
-        <span className="text-lg font-semibold tracking-tight">
-          <span className="text-accent">a</span>ftertrace
+    <main className="min-h-dvh">
+      {/* ---------------------------------------------------------------- */}
+      {/* Masthead                                                          */}
+      {/* ---------------------------------------------------------------- */}
+      <header className="flex items-baseline justify-between border-b border-line px-6 py-5 md:px-10">
+        <span className="font-mono text-xs uppercase tracking-[0.32em]">
+          Aftertrace
+        </span>
+        <span className="meta-label hidden sm:block">
+          Machine vision instrument
         </span>
       </header>
 
-      {/* Main content */}
-      <div className="flex-1 flex flex-col justify-center px-6 pb-12 pt-4 md:pt-0">
-        <div className="w-full max-w-lg mx-auto">
-          {/* Hero text */}
-          <div className="mb-8 md:mb-10 text-center md:text-left animate-fade-in">
-            <h1 className="text-4xl md:text-5xl font-bold leading-tight tracking-tight">
-              see what
-              <br />
-              <span className="text-accent">cameras see</span>
-            </h1>
-            <p className="text-text-secondary mt-3 md:mt-4 text-lg max-w-md mx-auto md:mx-0 leading-relaxed">
-              transform your clips into surveillance art. understand your digital footprint.
+      {/* ---------------------------------------------------------------- */}
+      {/* ACT I — OBSERVED                                                  */}
+      {/* ---------------------------------------------------------------- */}
+      <section className="border-b border-line px-6 py-20 md:px-10 md:py-32">
+        <div className="animate-settle">
+          <h1
+            className="max-w-[16ch] text-[3.25rem] font-semibold leading-[0.92] tracking-tightest
+                       sm:text-7xl md:text-8xl lg:text-9xl"
+          >
+            What the machine keeps
+          </h1>
+
+          <div className="mt-12 grid gap-10 md:mt-16 md:grid-cols-12">
+            <p className="max-w-xl text-lg leading-relaxed text-grey-1 md:col-span-7 md:text-xl">
+              Give it a few seconds of footage. It will follow whatever it can
+              hold on to, frame by frame, and show you what survived — and what
+              it never understood in the first place.
             </p>
-          </div>
-
-          {/* Card with glowing orange border */}
-          <div className="card-glow p-5 md:p-6 space-y-5 md:space-y-6 animate-slide-up" style={{ animationDelay: "0.1s" }}>
-            <UploadZone
-              onFileSelect={handleFileSelect}
-              disabled={isLoading}
-              error={validationError}
-            />
-
-            <div className="border-t border-white/5 pt-6">
-              <PresetPicker
-                value={preset}
-                onChange={setPreset}
-                mode={mode}
-                onModeChange={setMode}
-                sequence={sequence}
-                onSequenceChange={setSequence}
-                maxSlots={maxSlots}
-                onMaxSlotsChange={setMaxSlots}
-                segmentDuration={segmentDuration}
-                onSegmentDurationChange={setSegmentDuration}
-                disabled={isLoading}
-              />
-            </div>
-
-            <div className="pt-2">
-              <button
-                onClick={handleSubmit}
-                disabled={!canSubmit}
-                className="btn-primary w-full"
-              >
-                {isLoading ? (
-                  <span className="flex items-center justify-center gap-3">
-                    <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                    analyzing...
-                  </span>
-                ) : (
-                  "create aftertrace"
-                )}
-              </button>
-              <p className="text-text-muted text-xs text-center mt-3">
-                26 effects · audio-reactive · runs frame-by-frame on our servers
+            <div className="md:col-span-4 md:col-start-9">
+              <p className="meta-label">Method</p>
+              <p className="meta mt-3 leading-relaxed">
+                Shi–Tomasi corner detection. Lucas–Kanade optical flow,
+                validated forwards and backwards. No recognition. No identity.
+                No database.
               </p>
             </div>
           </div>
-
-          {/* Results */}
-          {(result || error || isLoading) && (
-            <div className="mt-8 animate-fade-in">
-              <ResultPanel
-                result={result}
-                error={error}
-                isLoading={isLoading}
-                onOpenTips={() => setIsTipsOpen(true)}
-              />
-            </div>
-          )}
         </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* ACT II — MACHINE: the instrument itself                           */}
+      {/* ---------------------------------------------------------------- */}
+      <section className="border-b border-line md:grid md:grid-cols-12">
+        {/* Source */}
+        <div className="border-b border-line px-6 py-10 md:col-span-5 md:border-b-0 md:border-r md:px-10 md:py-14">
+          <div className="flex items-baseline justify-between">
+            <p className="meta-label">01 — Source</p>
+          </div>
+          <div className="mt-6">
+            <UploadZone
+              onFileSelect={handleFileSelect}
+              file={file}
+              disabled={isLoading}
+              error={validationError}
+            />
+          </div>
+
+          <div className="mt-10 border-t border-line-soft pt-6">
+            <p className="meta-label">Retention</p>
+            <p className="mt-3 text-sm leading-relaxed text-grey-1">
+              Your upload is deleted as soon as it has been read. The rendered
+              result is held for 30 minutes so you can watch and download it,
+              then deleted automatically — you can also destroy it immediately.
+            </p>
+          </div>
+        </div>
+
+        {/* Transform */}
+        <div className="px-6 py-10 md:col-span-7 md:px-10 md:py-14">
+          <p className="meta-label">02 — Transform</p>
+          <div className="mt-6">
+            <PresetPicker
+              value={preset}
+              onChange={setPreset}
+              mode={mode}
+              onModeChange={setMode}
+              sequence={sequence}
+              onSequenceChange={setSequence}
+              maxSlots={maxSlots}
+              onMaxSlotsChange={setMaxSlots}
+              segmentDuration={segmentDuration}
+              onSegmentDurationChange={setSegmentDuration}
+              disabled={isLoading}
+            />
+          </div>
+
+          <div className="mt-10 border-t border-line-soft pt-6">
+            <button
+              onClick={handleSubmit}
+              disabled={!canSubmit}
+              className="btn btn-solid w-full sm:w-auto"
+            >
+              {isLoading ? "Working…" : "Create trace"}
+            </button>
+            <p className="meta mt-4 leading-relaxed">
+              Rendered frame by frame on the server. A few seconds of footage
+              takes a few seconds to a few minutes, depending on length and
+              resolution.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- */}
+      {/* ACT III — AFTERTRACE                                              */}
+      {/* ---------------------------------------------------------------- */}
+      <div ref={resultRef} className="scroll-mt-0">
+        {showOutput && (
+          <ResultPanel
+            result={result}
+            error={error}
+            isLoading={isLoading}
+            onOpenTips={() => setIsTipsOpen(true)}
+            onDestroyed={handleDestroyed}
+          />
+        )}
       </div>
 
-      {/* Footer */}
-      <footer className="px-6 py-8 text-center space-y-3">
-        <p className="text-text-muted text-xs font-mono">
-          nothing stored · nothing tracked · your data stays yours
-        </p>
-        <p className="text-text-secondary text-sm">
-          made by{" "}
-          <a 
-            href="https://instagram.com/thechildofvenus" 
-            target="_blank" 
-            rel="noopener noreferrer"
-            className="text-accent hover:text-accent-soft transition-colors"
-          >
-            Karim
-          </a>
-        </p>
+      {/* ---------------------------------------------------------------- */}
+      {/* Colophon                                                          */}
+      {/* ---------------------------------------------------------------- */}
+      <footer className="border-t border-line px-6 py-10 md:px-10">
+        <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-baseline">
+          <p className="meta max-w-md leading-relaxed">
+            Aftertrace measures how long generic image features can be followed.
+            It does not recognise faces or identify anyone.
+          </p>
+          <p className="meta">
+            <a
+              href="https://instagram.com/thechildofvenus"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="transition-colors duration-200 hover:text-white"
+            >
+              Karim Busatti
+            </a>
+          </p>
+        </div>
       </footer>
 
-      <TipsSheet 
-        isOpen={isTipsOpen} 
-        onClose={() => setIsTipsOpen(false)} 
-        trackabilityScore={result?.metadata?.trackability_score}
-      />
+      <TipsSheet isOpen={isTipsOpen} onClose={() => setIsTipsOpen(false)} />
     </main>
   );
 }

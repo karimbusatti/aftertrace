@@ -1,21 +1,48 @@
-@import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/*
+  AFTERTRACE DESIGN SYSTEM
+  ------------------------
+  Black and white only. There is no brand accent colour, by design: the
+  processed footage supplies all the colour in the interface. The one
+  exception is `--alert`, reserved for genuine system states (a failed render,
+  a destroyed trace) and never used decoratively.
+
+  See .claude/skills/aftertrace-art-direction/SKILL.md
+*/
+
 :root {
-  --surface: #000000;
-  --surface-raised: #0a0a0a;
-  --surface-overlay: #111111;
-  --accent: #ff4d00;
-  --accent-soft: #ff6b2b;
-  --text-primary: #ffffff;
-  --text-secondary: #a0a0a0;
-  --text-muted: #505050;
-  --danger: #ef4444;
-  --warning: #facc15;
-  --success: #22c55e;
+  /* Ground */
+  --ink: #000000;          /* page */
+  --surface: #070707;      /* raised planes, rarely used */
+  --surface-high: #0e0e0e; /* pressed / active states */
+
+  /*
+    Type.
+
+    Every grey here carries real text, so every grey clears WCAG AA (4.5:1)
+    against --ink. Quiet is achieved by size, weight and tracking — not by
+    fading text into the background until it cannot be read.
+
+    Measured contrast on #000: grey-1 9.68:1, grey-2 6.08:1, grey-3 4.56:1.
+  */
+  --white: #ffffff;
+  --grey-1: #b0b0b0;       /* secondary copy */
+  --grey-2: #8a8a8a;       /* machine metadata */
+  --grey-3: #757575;       /* smallest labels — the quietest readable step */
+
+  /* Rules. Hairlines are a primary structural element here. */
+  --line: rgba(255, 255, 255, 0.16);
+  --line-soft: rgba(255, 255, 255, 0.08);
+  --line-faint: rgba(255, 255, 255, 0.04);
+
+  /* Reserved for real system state only. Never decoration. */
+  --alert: #ff4438;
+
+  /* Motion. Slow, mechanical, no bounce. */
+  --ease-mech: cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
 * {
@@ -23,220 +50,145 @@
 }
 
 html {
-  font-family: "Syne", system-ui, sans-serif;
-  background: var(--surface);
-  color: var(--text-primary);
+  background: var(--ink);
+  color: var(--white);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* Never suppress the user's zoom. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
   min-height: 100dvh;
-  background: var(--surface);
+  background: var(--ink);
+  /* Respect notches and home indicators on iOS. */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
 ::selection {
-  background: rgba(255, 77, 0, 0.3);
-  color: var(--text-primary);
+  background: var(--white);
+  color: var(--ink);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--white);
   outline-offset: 2px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  html {
-    scroll-behavior: smooth;
-  }
-}
-
-/* Respect reduced motion: kill decorative animation, keep functional
-   feedback (spinner/progress) but slow and simple. */
-@media (prefers-reduced-motion: reduce) {
-  .card-glow::before,
-  .animate-scanline,
-  .animate-ascii-fall,
-  .animate-pulse-glow {
-    animation: none !important;
-  }
-  .animate-fade-in,
-  .animate-slide-up {
-    animation-duration: 0.01ms !important;
-  }
-  .btn-primary,
-  .btn-secondary {
-    transition: none;
-  }
-  .btn-primary:hover,
-  .btn-primary:active {
-    transform: none;
-  }
-}
-
-::-webkit-scrollbar {
-  width: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: var(--surface);
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--surface-overlay);
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-}
-
-.font-mono {
-  font-family: "Space Mono", ui-monospace, monospace;
-}
+/* Scrollbar: a hairline, not a UI object. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--ink); }
+::-webkit-scrollbar-thumb { background: var(--grey-3); }
+::-webkit-scrollbar-thumb:hover { background: var(--grey-2); }
 
 @layer components {
-  .btn-primary {
-    @apply relative px-8 py-4 bg-accent text-white font-semibold text-sm
-           rounded-full tracking-wide
-           transition-all duration-200 ease-out
-           hover:bg-accent-soft hover:scale-[1.02]
-           active:scale-[0.98]
-           disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100 disabled:hover:bg-accent;
+  /*
+    Buttons read as editorial labels, not SaaS pills.
+    Hover inverts: the surface becomes the ink.
+  */
+  .btn {
+    @apply inline-flex items-center justify-center gap-3
+           px-6 py-3.5 text-[11px] font-mono uppercase
+           tracking-[0.18em] leading-none
+           border transition-colors duration-200;
+    border-color: var(--line);
+    color: var(--white);
+    background: transparent;
+    transition-timing-function: var(--ease-mech);
+    /* Comfortable touch target on mobile. */
+    min-height: 44px;
   }
 
-  .btn-secondary {
-    @apply relative px-6 py-3 bg-transparent text-white font-medium text-sm
-           border border-white/20 rounded-full tracking-wide
-           transition-all duration-200 ease-out
-           hover:border-white/40 hover:bg-white/5
-           active:scale-[0.98];
+  .btn:hover:not(:disabled) {
+    background: var(--white);
+    color: var(--ink);
+    border-color: var(--white);
   }
 
-  .card {
-    @apply backdrop-blur-sm border border-white/5 rounded-3xl;
-    background: rgba(10, 10, 10, 0.8);
+  .btn:disabled {
+    color: var(--grey-3);
+    border-color: var(--line-faint);
+    cursor: not-allowed;
   }
 
-  .card-glow {
-    @apply backdrop-blur-md rounded-3xl relative overflow-visible;
-    background: rgba(8, 8, 8, 0.95);
-    border: 1px solid rgba(255, 77, 0, 0.3);
-    box-shadow: 
-      0 0 20px rgba(255, 77, 0, 0.15),
-      0 0 40px rgba(255, 77, 0, 0.1),
-      0 0 60px rgba(255, 77, 0, 0.05),
-      inset 0 0 60px rgba(255, 77, 0, 0.03);
+  /* The primary action: solid white, inverts to outline on hover. */
+  .btn-solid {
+    background: var(--white);
+    color: var(--ink);
+    border-color: var(--white);
   }
 
-  .card-glow::before {
-    content: '';
-    position: absolute;
-    inset: -2px;
-    border-radius: 1.5rem;
-    background: conic-gradient(
-      from var(--glow-angle, 0deg),
-      rgba(255, 77, 0, 0.6) 0deg,
-      rgba(255, 120, 50, 0.3) 60deg,
-      transparent 120deg,
-      transparent 240deg,
-      rgba(255, 120, 50, 0.3) 300deg,
-      rgba(255, 77, 0, 0.6) 360deg
-    );
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    padding: 2px;
-    pointer-events: none;
-    animation: rotate-glow 4s linear infinite;
+  .btn-solid:hover:not(:disabled) {
+    background: transparent;
+    color: var(--white);
+    border-color: var(--white);
   }
 
-  .card-glow::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: 1.5rem;
-    background: rgba(8, 8, 8, 0.95);
-    z-index: -1;
+  .btn-solid:disabled {
+    background: transparent;
+    color: var(--grey-3);
+    border-color: var(--line-faint);
   }
+
+  /* Destructive action. The only place --alert appears as a fill. */
+  .btn-destroy:hover:not(:disabled) {
+    background: var(--alert);
+    border-color: var(--alert);
+    color: var(--white);
+  }
+
+  /* Machine metadata: small, monospaced, wide-tracked, quiet. */
+  .meta {
+    @apply font-mono text-[10px] uppercase tracking-[0.22em] leading-none;
+    color: var(--grey-2);
+  }
+
+  .meta-label {
+    @apply font-mono text-[9px] uppercase tracking-[0.26em] leading-none;
+    color: var(--grey-3);
+  }
+
+  /* Hairline rules, the main structural device. */
+  .rule    { border-color: var(--line); }
+  .rule-soft { border-color: var(--line-soft); }
 }
 
-@keyframes fade-in {
+/*
+  MOTION
+  Only two primitives, both meaning "this is being revealed", not "this is fun".
+*/
+@keyframes at-fade {
   from { opacity: 0; }
-  to { opacity: 1; }
+  to   { opacity: 1; }
 }
 
-@keyframes slide-up {
-  from { 
-    opacity: 0;
-    transform: translateY(20px);
+/* A trace settling into place: rises a few px, no overshoot, no spring. */
+@keyframes at-settle {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* A scan line crossing a surface. Used only while the machine is working. */
+@keyframes at-scan {
+  0%   { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+}
+
+.animate-fade   { animation: at-fade 0.45s var(--ease-mech) forwards; }
+.animate-settle { animation: at-settle 0.5s var(--ease-mech) forwards; }
+.animate-scan   { animation: at-scan 2.4s var(--ease-mech) infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scan { animation: none !important; }
+  .animate-fade,
+  .animate-settle {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
-  to { 
-    opacity: 1;
-    transform: translateY(0);
+  * {
+    scroll-behavior: auto !important;
   }
-}
-
-@keyframes pulse-glow {
-  0%, 100% { box-shadow: 0 0 20px rgba(255, 77, 0, 0.2); }
-  50% { box-shadow: 0 0 40px rgba(255, 77, 0, 0.4); }
-}
-
-@keyframes border-glow {
-  0%, 100% { 
-    opacity: 0.6;
-    filter: blur(0px);
-  }
-  50% { 
-    opacity: 1;
-    filter: blur(0.5px);
-  }
-}
-
-@property --glow-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
-
-@keyframes rotate-glow {
-  from {
-    --glow-angle: 0deg;
-  }
-  to {
-    --glow-angle: 360deg;
-  }
-}
-
-.animate-fade-in {
-  animation: fade-in 0.5s ease-out forwards;
-}
-
-.animate-slide-up {
-  animation: slide-up 0.6s ease-out forwards;
-}
-
-.animate-pulse-glow {
-  animation: pulse-glow 2s ease-in-out infinite;
-}
-
-@keyframes scanline {
-  0% { transform: translateY(0); opacity: 0; }
-  10% { opacity: 1; }
-  90% { opacity: 1; }
-  100% { transform: translateY(360px); opacity: 0; }
-}
-
-.animate-scanline {
-  animation: scanline 2.2s ease-in-out infinite;
-}
-
-@keyframes ascii-fall {
-  0% { transform: translateY(-30%); }
-  100% { transform: translateY(30%); }
-}
-
-.animate-ascii-fall {
-  animation: ascii-fall 3s linear infinite alternate;
 }
