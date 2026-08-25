@@ -39,3 +39,6 @@ htmlcov/
 .pytest_cache/
 
 
+
+# Playwright MCP scratch output
+.playwright-mcp/
