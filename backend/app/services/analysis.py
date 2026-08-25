@@ -70,6 +70,11 @@ class SourceAnalyzer:
         self._finished_track_frames: list[int] = []
         self._frames_seen = 0
         self._alive_per_frame: list[int] = []
+        # Mean age (in frames) of the features alive at each frame. Together
+        # with _alive_per_frame this is what the timeline is built from — how
+        # much the tracker was holding at a given moment, and how long it had
+        # been holding it.
+        self._mean_age_per_frame: list[float] = []
 
         # Face observations, recorded honestly as *simultaneous visible* counts.
         self._peak_faces_visible = 0
@@ -131,6 +136,9 @@ class SourceAnalyzer:
             self._spawn(gray)
             self._prev_gray = gray
             self._alive_per_frame.append(len(self._points))
+            self._mean_age_per_frame.append(
+                float(self._ages.mean()) if len(self._ages) else 0.0
+            )
             return
 
         if len(self._points) > 0:
@@ -168,6 +176,49 @@ class SourceAnalyzer:
 
         self._prev_gray = gray
         self._alive_per_frame.append(len(self._points))
+        self._mean_age_per_frame.append(
+            float(self._ages.mean()) if len(self._ages) else 0.0
+        )
+
+    def _timeline(self, buckets: int = 60) -> list[dict]:
+        """
+        Persistence across the clip, bucketed over time.
+
+        Each bucket reports two measured quantities for that slice of the clip:
+
+          hold  - mean number of features the tracker was holding, as a
+                  fraction of capacity
+          age   - mean age of those features, as a fraction of the reference
+                  window, i.e. how long it had been holding them
+
+        This is emphatically NOT "recognition confidence". It is how much
+        trackable structure existed at that moment and how long it survived.
+        """
+        n = len(self._alive_per_frame)
+        if n == 0:
+            return []
+
+        buckets = max(1, min(buckets, n))
+        alive = np.array(self._alive_per_frame, dtype=np.float32)
+        ages = np.array(self._mean_age_per_frame, dtype=np.float32)
+        reference_frames = max(1.0, REFERENCE_TRACK_SECONDS * self.fps)
+
+        edges = np.linspace(0, n, buckets + 1).astype(int)
+        out: list[dict] = []
+        for i in range(buckets):
+            lo, hi = edges[i], max(edges[i] + 1, edges[i + 1])
+            seg_alive = alive[lo:hi]
+            seg_age = ages[lo:hi]
+            out.append({
+                "t": round(lo / self.fps, 3),
+                "hold": round(
+                    float(seg_alive.mean()) / ANALYSIS_MAX_FEATURES, 4
+                ),
+                "age": round(
+                    min(float(seg_age.mean()) / reference_frames, 1.0), 4
+                ),
+            })
+        return out
 
     def result(self) -> dict:
         """
@@ -213,6 +264,16 @@ class SourceAnalyzer:
         )
         persistence_score = int(round(min(max(persistence, 0.0), 1.0) * 100))
 
+        # Share of tracks that survived at least the reference window. This is
+        # the closest defensible answer to "why did it hold on": either a large
+        # fraction of features lasted, or they did not.
+        if track_frames:
+            survived = float(
+                (np.array(track_frames, dtype=np.float32) >= reference_frames).mean()
+            )
+        else:
+            survived = 0.0
+
         return {
             # Headline experimental metric.
             "visual_persistence": persistence_score,
@@ -221,6 +282,12 @@ class SourceAnalyzer:
                 "mean_track_duration": round(continuity_component, 4),
                 "feature_density": round(density_component, 4),
             },
+            # Persistence across time. Two measured quantities per bucket; see
+            # _timeline(). Not recognition confidence.
+            "timeline": self._timeline(),
+            "timeline_reference_seconds": REFERENCE_TRACK_SECONDS,
+            # Fraction of tracks reaching the reference window (0-1).
+            "long_track_ratio": round(survived, 4),
             # Raw measurements behind it.
             "features_tracked_total": len(track_frames),
             "longest_track_seconds": round(longest_frames / fps, 2) if fps else 0.0,

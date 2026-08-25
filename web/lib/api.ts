@@ -23,6 +23,15 @@ export interface SourceAnalysis {
     mean_track_duration: number;
     feature_density: number;
   };
+  /**
+   * Persistence bucketed across the clip. `hold` is features held as a
+   * fraction of capacity; `age` is how long they had survived against the
+   * reference window. Not recognition confidence.
+   */
+  timeline: { t: number; hold: number; age: number }[];
+  timeline_reference_seconds: number;
+  /** Fraction of tracks that reached the reference window (0–1). */
+  long_track_ratio: number;
   features_tracked_total: number;
   longest_track_seconds: number;
   median_track_seconds: number;

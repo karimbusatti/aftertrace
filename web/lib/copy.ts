@@ -34,7 +34,14 @@ export const methodology = {
     "Persistence is an experimental in-house measure, not a standard. It is sensitive to resolution and compression by roughly ±5 points, so treat it as a coarse band rather than an exact figure.",
 };
 
-/** Bands for the persistence score. Deliberately descriptive, not predictive. */
+/**
+ * Bands for the persistence score.
+ *
+ * Descriptive, never causal. Earlier wording attributed results to "occlusion
+ * or changing light" — neither of which this pipeline measures, and the panel
+ * says so a few lines further down. Describing what happened is honest;
+ * explaining why it happened would be invention.
+ */
 export function getPersistenceBand(score: number): {
   label: string;
   reading: string;
@@ -43,20 +50,20 @@ export function getPersistenceBand(score: number): {
     return {
       label: "High persistence",
       reading:
-        "Features in this clip stayed followable for long stretches. Stable framing, steady light and firm edges all make optical flow's job easier.",
+        "Features in this clip stayed followable for long stretches. Once the tracker found something, it tended to keep it.",
     };
   }
   if (score >= 33) {
     return {
       label: "Moderate persistence",
       reading:
-        "Features held for a while, then broke. Movement, occlusion or changing light kept interrupting the tracker.",
+        "Features held for a while, then broke. The tracker kept re-acquiring rather than holding one thing throughout.",
     };
   }
   return {
     label: "Low persistence",
     reading:
-      "Features were lost quickly. Motion blur, low contrast or rapid change kept the tracker from holding on to anything for long.",
+      "Features were lost almost as fast as they were found. Very little survived from one moment to the next.",
   };
 }
 

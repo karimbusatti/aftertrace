@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Observer } from "@/components/Observer";
+import { Wordmark } from "@/components/Wordmark";
 import { EffectBrowser } from "@/components/EffectBrowser";
 import { Instrument } from "@/components/Instrument";
 import { Working } from "@/components/Working";
@@ -116,9 +117,7 @@ export default function Home() {
 
       {/* Masthead -------------------------------------------------------- */}
       <header className="flex items-baseline justify-between border-b border-line px-6 py-5 md:px-10">
-        <span className="font-mono text-xs uppercase tracking-[0.32em]">
-          Aftertrace
-        </span>
+        <Wordmark />
         <span className="meta-label hidden sm:block">Machine vision study</span>
       </header>
 
@@ -238,7 +237,11 @@ export default function Home() {
         </div>
       </footer>
 
-      <TipsSheet isOpen={isTipsOpen} onClose={() => setIsTipsOpen(false)} />
+      <TipsSheet
+        isOpen={isTipsOpen}
+        onClose={() => setIsTipsOpen(false)}
+        analysis={result?.metadata.analysis ?? null}
+      />
     </main>
   );
 }

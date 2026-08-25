@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useVisiblePlayback } from "@/lib/useVisiblePlayback";
 import {
   FLAGSHIP,
   LAB,
@@ -35,6 +36,7 @@ export function EffectBrowser({ value, onChange }: EffectBrowserProps) {
   const [labOpen, setLabOpen] = useState(false);
   const [ready, setReady] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  useVisiblePlayback(videoRef);
 
   const isOriginal = shown === ORIGINAL_ID;
   const current: EffectDef | undefined = isOriginal

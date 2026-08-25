@@ -27,10 +27,25 @@ const mono = IBM_Plex_Mono({
   display: "swap",
 });
 
+const DESCRIPTION =
+  "An instrument for looking at what machine vision extracts from a moving image — and what it never understood in the first place.";
+
 export const metadata: Metadata = {
-  title: "Aftertrace",
-  description:
-    "An instrument for looking at what machine vision extracts from a moving image.",
+  metadataBase: new URL("https://after-trace.com"),
+  title: "Aftertrace — See what cameras see",
+  description: DESCRIPTION,
+  openGraph: {
+    title: "Aftertrace — See what cameras see",
+    description: DESCRIPTION,
+    siteName: "Aftertrace",
+    type: "website",
+    url: "https://after-trace.com",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Aftertrace — See what cameras see",
+    description: DESCRIPTION,
+  },
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { FLAGSHIP, LAB, MODES, type ModeId } from "@/lib/effects";
+import { useVisiblePlayback } from "@/lib/useVisiblePlayback";
 import { SequenceTimeline } from "./SequenceTimeline";
 
 /**
@@ -52,6 +53,7 @@ function SourceSurface({
   const [dragging, setDragging] = useState(false);
   const [meta, setMeta] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  useVisiblePlayback(videoRef);
 
   // Object URLs are revoked when the file changes or the component unmounts —
   // holding them leaks the whole decoded clip.
@@ -186,6 +188,7 @@ export function Instrument(props: InstrumentProps) {
   } = props;
 
   const [labOpen, setLabOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const isMulti = mode === "sequence" || mode === "overlay";
   const activeMode = MODES.find((m) => m.id === mode)!;
 
@@ -233,20 +236,8 @@ export function Instrument(props: InstrumentProps) {
     </ul>
   );
 
-  return (
-    <section className="border-t border-line lg:grid lg:grid-cols-12">
-      {/* Media workspace — the largest thing on screen. */}
-      <div className="border-b border-line lg:col-span-8 lg:border-b-0 lg:border-r xl:col-span-9">
-        <SourceSurface
-          file={file}
-          onChoose={onFileSelect}
-          onClear={onClearFile}
-          disabled={disabled}
-        />
-      </div>
-
-      {/* Control system — sparse. */}
-      <div className="flex flex-col px-6 py-8 lg:col-span-4 lg:px-7 xl:col-span-3">
+  const controls = (
+    <>
         {/* Mode */}
         <div>
           <p className="meta-label">Mode</p>
@@ -271,7 +262,7 @@ export function Instrument(props: InstrumentProps) {
           </div>
           <p className="meta mt-3 leading-relaxed">{activeMode.hint}</p>
         </div>
-
+  
         {/* Composition (multi-effect only) */}
         {isMulti && (
           <div className="animate-fade mt-8 border-t border-line-soft pt-6">
@@ -302,7 +293,7 @@ export function Instrument(props: InstrumentProps) {
                 ))}
               </div>
             </div>
-
+  
             {mode === "sequence" && (
               <div className="mt-4 flex items-center justify-between">
                 <p className="meta-label">Cut every</p>
@@ -327,7 +318,7 @@ export function Instrument(props: InstrumentProps) {
                 </div>
               </div>
             )}
-
+  
             <div className="mt-5">
               <SequenceTimeline
                 sequence={sequence}
@@ -342,7 +333,7 @@ export function Instrument(props: InstrumentProps) {
             </div>
           </div>
         )}
-
+  
         {/* Effects */}
         <div className="mt-8 border-t border-line-soft pt-6">
           <p className="meta-label">Vision system</p>
@@ -356,7 +347,7 @@ export function Instrument(props: InstrumentProps) {
           </button>
           {labOpen && <div className="animate-fade mt-3">{effectList(LAB)}</div>}
         </div>
-
+  
         {/* Run */}
         <div className="mt-8 border-t border-line-soft pt-6">
           <button
@@ -374,7 +365,91 @@ export function Instrument(props: InstrumentProps) {
             deleted automatically.
           </p>
         </div>
+    </>
+  );
+
+  return (
+    <section className="border-t border-line lg:grid lg:grid-cols-12">
+      {/* Media workspace — the largest thing on screen. */}
+      <div className="border-b border-line lg:col-span-8 lg:border-b-0 lg:border-r xl:col-span-9">
+        <SourceSurface
+          file={file}
+          onChoose={onFileSelect}
+          onClear={onClearFile}
+          disabled={disabled}
+        />
       </div>
+
+      {/* Control system — sparse. Inline on desktop, in a drawer on mobile. */}
+      <div className="hidden flex-col px-6 py-8 lg:col-span-4 lg:flex lg:px-7 xl:col-span-3">
+        {controls}
+      </div>
+
+      {/*
+        Mobile: a bottom drawer instead of a stacked column.
+
+        Stacking put CREATE TRACE below a screen of options, so the primary
+        action was never reachable with a thumb. Collapsed, the bar shows the
+        current selection and the action; expanded, it becomes the full control
+        set in a sheet. Safe-area padding keeps it clear of the home indicator.
+      */}
+      <div className="lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink pb-[env(safe-area-inset-bottom)]">
+          <div className="flex items-center gap-3 px-4 py-3">
+            <button
+              onClick={() => setDrawerOpen(true)}
+              className="min-w-0 flex-1 border border-line px-3 py-3 text-left transition-colors duration-200 hover:border-white/50"
+              aria-expanded={drawerOpen}
+            >
+              <span className="meta-label block">{activeMode.name}</span>
+              <span className="mt-1 block truncate font-mono text-[11px] uppercase tracking-[0.14em]">
+                {isMulti
+                  ? `${sequence.length}/${maxSlots} selected`
+                  : FLAGSHIP.concat(LAB).find((e) => e.id === preset)?.name ??
+                    preset}
+              </span>
+            </button>
+            <button
+              onClick={onSubmit}
+              disabled={!canSubmit}
+              className="btn btn-solid shrink-0"
+            >
+              {disabled ? "Working…" : "Create"}
+            </button>
+          </div>
+        </div>
+
+        {drawerOpen && (
+          <div className="fixed inset-0 z-40">
+            <div
+              className="absolute inset-0 bg-ink/90"
+              onClick={() => setDrawerOpen(false)}
+              aria-hidden
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Trace controls"
+              className="animate-settle absolute inset-x-0 bottom-0 max-h-[88dvh] overflow-y-auto
+                         border-t border-line bg-ink px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5"
+            >
+              <div className="mb-6 flex items-center justify-between">
+                <p className="meta-label">Controls</p>
+                <button
+                  onClick={() => setDrawerOpen(false)}
+                  className="meta transition-colors duration-200 hover:text-white"
+                >
+                  Done
+                </button>
+              </div>
+              {controls}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Keeps the last of the page clear of the fixed bar. */}
+      <div aria-hidden className="h-24 lg:hidden" />
     </section>
   );
 }

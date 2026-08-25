@@ -177,6 +177,12 @@ body {
   100% { transform: translateY(100%); }
 }
 
+/* The wordmark's residue: a duplicate left behind by movement, decaying. */
+@keyframes wordmark-decay {
+  from { opacity: 0.45; filter: blur(0px); }
+  to   { opacity: 0; filter: blur(1.5px); }
+}
+
 .animate-fade   { animation: at-fade 0.45s var(--ease-mech) forwards; }
 .animate-settle { animation: at-settle 0.5s var(--ease-mech) forwards; }
 .animate-scan   { animation: at-scan 2.4s var(--ease-mech) infinite; }
