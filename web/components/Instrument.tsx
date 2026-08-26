@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FLAGSHIP, LAB, MODES, type ModeId } from "@/lib/effects";
 import { useVisiblePlayback } from "@/lib/useVisiblePlayback";
+import { apiUnavailableReason } from "@/lib/api";
 import { SequenceTimeline } from "./SequenceTimeline";
 
 /**
@@ -189,6 +190,10 @@ export function Instrument(props: InstrumentProps) {
 
   const [labOpen, setLabOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Resolved on the client only — it depends on window.location, so it cannot
+  // be computed during SSR without producing a hydration mismatch.
+  const [noRenderer, setNoRenderer] = useState<string | null>(null);
+  useEffect(() => setNoRenderer(apiUnavailableReason()), []);
   const isMulti = mode === "sequence" || mode === "overlay";
   const activeMode = MODES.find((m) => m.id === mode)!;
 
@@ -352,11 +357,14 @@ export function Instrument(props: InstrumentProps) {
         <div className="mt-8 border-t border-line-soft pt-6">
           <button
             onClick={onSubmit}
-            disabled={!canSubmit}
+            disabled={!canSubmit || Boolean(noRenderer)}
             className="btn btn-solid w-full"
           >
             {disabled ? "Working…" : "Create trace"}
           </button>
+          {noRenderer && (
+            <p className="meta mt-4 leading-relaxed text-grey-1">{noRenderer}</p>
+          )}
           {error && (
             <p className="mt-4 text-sm leading-relaxed text-alert">{error}</p>
           )}
@@ -411,7 +419,7 @@ export function Instrument(props: InstrumentProps) {
             </button>
             <button
               onClick={onSubmit}
-              disabled={!canSubmit}
+              disabled={!canSubmit || Boolean(noRenderer)}
               className="btn btn-solid shrink-0"
             >
               {disabled ? "Working…" : "Create"}

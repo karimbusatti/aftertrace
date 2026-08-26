@@ -9,6 +9,29 @@ if (!process.env.NEXT_PUBLIC_API_URL && typeof window !== "undefined" && window.
 }
 
 /**
+ * Why rendering cannot work right now, or null if it should.
+ *
+ * A deployed preview with no backend configured would otherwise fail at the
+ * final step with a generic "render failed", implying the user's clip was at
+ * fault. Worse, an https page calling http://localhost is blocked as mixed
+ * content, so the failure is silent and unexplained. Detect both up front and
+ * say plainly that the renderer is not connected.
+ */
+export function apiUnavailableReason(): string | null {
+  if (typeof window === "undefined") return null;
+
+  const pageIsSecure = window.location.protocol === "https:";
+  const apiIsLocal = /^https?:\/\/(localhost|127\.0\.0\.1)/.test(API_BASE);
+
+  if (apiIsLocal && window.location.hostname !== "localhost") {
+    return pageIsSecure
+      ? "This preview has no renderer connected. Everything up to Create trace works; rendering needs the processing server."
+      : "No renderer is configured for this deployment.";
+  }
+  return null;
+}
+
+/**
  * Machine analysis of the SOURCE clip.
  *
  * Computed by the backend with fixed canonical parameters, independent of the
