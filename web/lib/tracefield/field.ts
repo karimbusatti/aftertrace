@@ -30,6 +30,24 @@ export class Field {
   /** Char codes that bypass the ramp; NO_OVERRIDE elsewhere. */
   readonly override: Int16Array;
 
+  /**
+   * APPEARANCE — what the subject looks like at this cell, 0..1.
+   *
+   * Kept separate from `current` on purpose. Forcing one scalar to carry both
+   * "how the person looks" and "how long the machine held this" produced a
+   * contour drawing: isolating the subject meant raising a threshold, and
+   * raising the threshold deleted the interior tone that makes a face a face.
+   *
+   * Appearance is photographic. Evidence is temporal. They are different
+   * quantities and the renderer combines them at the end.
+   */
+  readonly appearance: Float32Array;
+  /** How much this cell belongs to the subject rather than the ground, 0..1. */
+  readonly mask: Float32Array;
+
+  /** Scratch for diffusion. Allocated once; never resized inside a frame. */
+  private readonly scratch: Float32Array;
+
   constructor(cols: number, rows: number) {
     this.cols = cols;
     this.rows = rows;
@@ -37,11 +55,16 @@ export class Field {
     this.current = new Float32Array(this.size);
     this.history = new Float32Array(this.size);
     this.override = new Int16Array(this.size).fill(NO_OVERRIDE);
+    this.appearance = new Float32Array(this.size);
+    this.mask = new Float32Array(this.size);
+    this.scratch = new Float32Array(this.size);
   }
 
   /** Clear the per-frame buffers. History deliberately survives. */
   beginFrame(): void {
     this.current.fill(0);
+    this.appearance.fill(0);
+    this.mask.fill(0);
     this.override.fill(NO_OVERRIDE);
   }
 
@@ -82,12 +105,48 @@ export class Field {
    * DOWN as soon as the subject left. Taking the max keeps the strongest thing
    * ever seen at that cell and lets only time remove it.
    */
-  commit(decayPerFrame: number): void {
+  commit(decayPerFrame: number, diffusion = 0): void {
     const { current, history, size } = this;
     for (let i = 0; i < size; i++) {
       const faded = history[i] * decayPerFrame;
       const cur = current[i];
       history[i] = cur > faded ? cur : faded;
+    }
+    if (diffusion > 0) this.diffuse(diffusion);
+  }
+
+  /**
+   * Let memory lose its detail before it loses its mass.
+   *
+   * Fading history by a scalar dims a face uniformly, which reads as the
+   * screen being turned down rather than as forgetting. Real degradation loses
+   * the fine distinctions first: an eyelid stops being separable from a cheek
+   * long before the head stops being a head.
+   *
+   * Blending each remembered cell toward its four-neighbour mean does exactly
+   * that — high spatial frequencies decay fastest under repeated diffusion,
+   * low ones persist. The weight is scaled by `1 - current`, so anything the
+   * machine is looking at RIGHT NOW stays sharp and only unobserved memory
+   * softens. That distinction is the whole point: observation is crisp,
+   * recollection is not.
+   */
+  private diffuse(amount: number): void {
+    const { history, current, scratch, cols, rows } = this;
+    scratch.set(history);
+    for (let r = 0; r < rows; r++) {
+      const off = r * cols;
+      for (let c = 0; c < cols; c++) {
+        const i = off + c;
+        const h = scratch[i];
+        if (h <= 0.0005) continue;
+        const l = c > 0 ? scratch[i - 1] : h;
+        const rt = c < cols - 1 ? scratch[i + 1] : h;
+        const u = r > 0 ? scratch[i - cols] : h;
+        const d = r < rows - 1 ? scratch[i + cols] : h;
+        const mean = (l + rt + u + d) * 0.25;
+        const w = amount * (1 - current[i]);
+        history[i] = h + (mean - h) * (w > 0 ? w : 0);
+      }
     }
   }
 }

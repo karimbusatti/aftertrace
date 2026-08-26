@@ -19,6 +19,11 @@ export interface CompositorOptions {
   gamma?: number;
   /** Memory half-life in ms. 0 disables history entirely. */
   historyMs?: number;
+  /**
+   * 0..1 per frame. How fast unobserved memory loses fine detail, separately
+   * from how fast it loses brightness. See `Field.diffuse`.
+   */
+  historyDiffusion?: number;
   renderer?: "single-pre" | "row";
   /** Cap the loop. 0 runs at display rate. */
   maxFps?: number;
@@ -41,6 +46,7 @@ export class Compositor {
   ramp: Ramp;
   gamma: number;
   historyMs: number;
+  historyDiffusion: number;
   maxFps: number;
 
   /** Rolling stats for the benchmark page. */
@@ -54,6 +60,7 @@ export class Compositor {
     this.ramp = opts.ramp ?? TRACE_RAMP;
     this.gamma = opts.gamma ?? 1;
     this.historyMs = opts.historyMs ?? 0;
+    this.historyDiffusion = opts.historyDiffusion ?? 0;
     this.maxFps = opts.maxFps ?? 0;
 
     const r = host.getBoundingClientRect();
@@ -132,7 +139,7 @@ export class Compositor {
     // With history disabled the current frame IS the output, so copy it
     // across rather than branching in the renderer's hot loop.
     if (this.historyMs > 0) {
-      this.field.commit(decayForHalfLife(this.historyMs, dt * 1000));
+      this.field.commit(decayForHalfLife(this.historyMs, dt * 1000), this.historyDiffusion);
     } else {
       this.field.history.set(this.field.current);
     }

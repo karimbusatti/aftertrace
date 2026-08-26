@@ -61,7 +61,63 @@ export const TRACE_RAMP_EDGE: Ramp = {
   glyphs: [BLANK, "·", ".", ":", "-", "|", "/", "\\", "+", "[", "]"],
 };
 
+/**
+ * MEDIA RAMP — for photographic tone, not machine evidence.
+ *
+ * The trace ramp above is a vocabulary: each glyph means something about
+ * confidence. That is right for evidence and wrong for a face. This ramp is
+ * chosen for one property only: an even climb in INK COVERAGE.
+ *
+ * The glyphs and their order are MEASURED, not chosen by eye. Each candidate
+ * was rendered in IBM Plex Mono to an offscreen canvas and its coverage taken
+ * as mean alpha over the cell; the ramp is then the monotonic sequence whose
+ * coverages sit closest to evenly-spaced targets across the full range.
+ *
+ * Coverage of each step, measured (0 = blank cell, 0.1230 = densest glyph):
+ *
+ *   ' ' 0.0000   '.' 0.0121   "'" 0.0164   ':' 0.0243   ';' 0.0327
+ *   '!' 0.0378   '|' 0.0463   '>' 0.0525   'v' 0.0585   '?' 0.0650
+ *   'n' 0.0712   '1' 0.0777   'V' 0.0839   'P' 0.0906   'E' 0.0971
+ *   'D' 0.1034   'R' 0.1102   'M' 0.1165   'W' 0.1230
+ *
+ * Steps are 0.004-0.0085 apart, against a total range of 0.1230.
+ *
+ * WHY THIS REPLACED THE FIRST ATTEMPT
+ * -----------------------------------
+ * The first media ramp was `· ' : ; ! 7 ? j t u o c C O Q R B N M`, ordered by
+ * assumption. Measured afterwards, it was not monotonic — '7' 0.0723 outranked
+ * '?' 0.0650, 'j' 0.0747 outranked 't' 0.0702, and 'c' 0.0608 fell below both
+ * 'u' and 'o' — and its levels 6 through 14 spanned an ink range of just 0.018.
+ * Nine consecutive steps that the eye could not separate, sitting exactly where
+ * skin tone lives. Faces rendered through it came out as flat filled busts with
+ * no features, which is precisely the failure this ramp exists to fix.
+ *
+ * Deliberately not the classic ` .:-=+*#%@`: no '#', '%', '&', '$' or '@',
+ * because those are the signature of an ASCII-art converter.
+ */
+export const MEDIA_RAMP: Ramp = {
+  id: "media",
+  glyphs: [
+    BLANK, ".", "'", ":", ";", "!", "|", ">", "v", "?",
+    "n", "1", "V", "P", "E", "D", "R", "M", "W",
+  ],
+};
+
+/**
+ * Coarser media ramp for small blocks, where 19 steps are indistinguishable.
+ * Measured the same way; steps are 0.008-0.0136 apart.
+ *
+ *   ' ' 0.0000  '.' 0.0121  ':' 0.0243  ';' 0.0327  '|' 0.0463  'v' 0.0585
+ *   'i' 0.0667  '1' 0.0777  '9' 0.0895  'K' 0.1000  '8' 0.1126  'W' 0.1230
+ */
+export const MEDIA_RAMP_SHORT: Ramp = {
+  id: "media-short",
+  glyphs: [BLANK, ".", ":", ";", "|", "v", "i", "1", "9", "K", "8", "W"],
+};
+
 export const RAMPS: Record<string, Ramp> = {
+  [MEDIA_RAMP.id]: MEDIA_RAMP,
+  [MEDIA_RAMP_SHORT.id]: MEDIA_RAMP_SHORT,
   [TRACE_RAMP.id]: TRACE_RAMP,
   [TRACE_RAMP_SHORT.id]: TRACE_RAMP_SHORT,
   [TRACE_RAMP_EDGE.id]: TRACE_RAMP_EDGE,

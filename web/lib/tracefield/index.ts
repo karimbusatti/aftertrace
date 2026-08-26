@@ -5,12 +5,14 @@ export {
   invalidateGridCache, cellAt, type GridMetrics, type GridOptions,
 } from "./grid";
 export {
-  TRACE_RAMP, TRACE_RAMP_SHORT, TRACE_RAMP_EDGE, RAMPS, BLANK,
+  TRACE_RAMP, TRACE_RAMP_SHORT, TRACE_RAMP_EDGE,
+  MEDIA_RAMP, MEDIA_RAMP_SHORT, RAMPS, BLANK,
   buildLookup, type Ramp,
 } from "./ramp";
 export { createRenderer, SinglePreRenderer, RowRenderer, type Renderer } from "./renderer";
 export type { Source, SourceContext } from "./sources/types";
 export { MediaSource, type MediaSourceOptions } from "./sources/media";
+export { PortraitSource, type PortraitSourceOptions, type Polarity } from "./sources/portrait";
 export { TextSource, type Label } from "./sources/text";
 export { PointerSource, type PointerSourceOptions } from "./sources/pointer";
 export { NoiseSource, type NoiseSourceOptions } from "./sources/noise";
