@@ -115,12 +115,27 @@ export const MEDIA_RAMP_SHORT: Ramp = {
   glyphs: [BLANK, ".", ":", ";", "|", "v", "i", "1", "9", "K", "8", "W"],
 };
 
+/**
+ * RESIDUE — what is left when almost nothing is left.
+ *
+ * Eight steps, none of them dense: the whole ramp lives in the bottom of the
+ * ink range so an old trace cannot compete with a live field even where its
+ * persistence is still high. Doubled entries at the low end widen the band
+ * that renders as a single faint mark, which is what keeps a dying memory
+ * reading as texture rather than as a picture.
+ */
+export const RESIDUE_RAMP: Ramp = {
+  id: "residue",
+  glyphs: [BLANK, "·", "·", ".", ".", ":", ";", "'"],
+};
+
 export const RAMPS: Record<string, Ramp> = {
   [MEDIA_RAMP.id]: MEDIA_RAMP,
   [MEDIA_RAMP_SHORT.id]: MEDIA_RAMP_SHORT,
   [TRACE_RAMP.id]: TRACE_RAMP,
   [TRACE_RAMP_SHORT.id]: TRACE_RAMP_SHORT,
   [TRACE_RAMP_EDGE.id]: TRACE_RAMP_EDGE,
+  [RESIDUE_RAMP.id]: RESIDUE_RAMP,
 };
 
 /**

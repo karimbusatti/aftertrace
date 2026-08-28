@@ -1,18 +1,33 @@
 import type { Metadata, Viewport } from "next";
-import { Archivo, IBM_Plex_Mono } from "next/font/google";
+import { Archivo, IBM_Plex_Mono, Newsreader } from "next/font/google";
 import "./globals.css";
 
 /*
-  Two typefaces, two jobs.
+  Three typefaces, three jobs.
 
-  Archivo   - neo-grotesk. Human/editorial voice. Tight apertures hold up at
-              very large display sizes without feeling like a UI font.
-  Plex Mono - machine voice. Everything the system reports about itself:
-              metadata, measurements, timers, state.
+  Newsreader - the human voice. Chosen in Claude Design over Libre Caslon
+               Display: Caslon's display cut has wide ball terminals and
+               stressed thin strokes, and at 31px on black those read as
+               heritage — the art-book register this work is trying to leave.
+               Newsreader was cut for screen text, so its terminals are blunter
+               and its contrast lower; set large it holds severity rather than
+               elegance, and sits closer to a public record than a museum label.
+               It also pairs better with Plex Mono, being a screen face rather
+               than a print revival.
+  Archivo    - neo-grotesk. Retained for existing interface text.
+  Plex Mono  - machine voice, AND the glyph field itself. Not interchangeable:
+               the media ramp's ink coverage was measured against this exact
+               face, so swapping it invalidates the ramp.
 
   Loaded via next/font so they are self-hosted and pre-loaded — no external
   request to fonts.googleapis.com on first paint.
 */
+const human = Newsreader({
+  subsets: ["latin"],
+  weight: ["400"],
+  variable: "--font-human",
+  display: "swap",
+});
 const grotesk = Archivo({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
@@ -77,7 +92,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${grotesk.variable} ${mono.variable}`}>
+    <html lang="en" className={`${grotesk.variable} ${mono.variable} ${human.variable}`}>
       <body className="font-sans">{children}</body>
     </html>
   );

@@ -1,5 +1,6 @@
 import type { Field } from "../field";
 import type { Source, SourceContext } from "./types";
+import { placeFrame } from "../grid";
 
 /**
  * Turn a moving image into evidence.
@@ -37,6 +38,11 @@ export interface MediaSourceOptions {
   invert?: boolean;
   /** Fit the frame into the grid rather than filling it. Default cover. */
   fit?: "cover" | "contain";
+  /** Scale the drawn frame about the focus point. 1 = no crop. */
+  zoom?: number;
+  /** Normalised focus, 0..1 across the overflow. 0.5 centres. */
+  fx?: number;
+  fy?: number;
 }
 
 type FrameSource = HTMLVideoElement | HTMLImageElement | ImageBitmap | HTMLCanvasElement;
@@ -76,6 +82,24 @@ export class MediaSource implements Source {
   enabled = true;
 
   private provider: FrameProvider;
+  /**
+   * Skip the readback when the decoder has not advanced.
+   *
+   * The field runs at display rate against 24fps footage, so most frames were
+   * re-drawing and re-reading an image identical to the one already in `lum` —
+   * a full canvas readback and a fresh ImageData allocation, about 1.4MB of
+   * garbage a second, for no new information. During the destroy hold, where
+   * the shaping changes every frame, that showed up as repeated stalls.
+   *
+   * Only the ANALYSIS is skipped. The shaping pass below still runs every
+   * frame, so gamma, gain and floor keep animating smoothly over a cached
+   * luminance buffer.
+   */
+  private frameSeq = 0;
+  private lastSeq = -1;
+  private trackedEl: HTMLVideoElement | null = null;
+  private noFrameCallback = false;
+  private analysed = false;
   private opts: Required<MediaSourceOptions>;
 
   private canvas: HTMLCanvasElement | null = null;
@@ -94,7 +118,33 @@ export class MediaSource implements Source {
       gain: opts.gain ?? 1,
       invert: opts.invert ?? false,
       fit: opts.fit ?? "cover",
+      zoom: opts.zoom ?? 1,
+      fx: opts.fx ?? 0.5,
+      fy: opts.fy ?? 0.5,
     };
+  }
+
+  /** Follow the decoder so we know when a genuinely new frame has arrived. */
+  private track(src: FrameSource): void {
+    if (typeof HTMLVideoElement === "undefined" || !(src instanceof HTMLVideoElement)) {
+      this.noFrameCallback = true;
+      return;
+    }
+    if (this.trackedEl === src) return;
+    this.trackedEl = src;
+    const v = src as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    if (typeof v.requestVideoFrameCallback !== "function") {
+      this.noFrameCallback = true;
+      return;
+    }
+    this.noFrameCallback = false;
+    const step = () => {
+      this.frameSeq++;
+      v.requestVideoFrameCallback!(step);
+    };
+    v.requestVideoFrameCallback(step);
   }
 
   setSource(src: FrameProvider): void {
@@ -112,6 +162,7 @@ export class MediaSource implements Source {
 
   private ensure(cols: number, rows: number): boolean {
     if (this.canvas && this.w === cols && this.h === rows) return true;
+    this.analysed = false;
     if (typeof document === "undefined") return false;
 
     this.canvas = this.canvas ?? document.createElement("canvas");
@@ -135,6 +186,11 @@ export class MediaSource implements Source {
     const { cols, rows } = field;
     if (!this.ensure(cols, rows) || !this.ctx) return;
 
+    this.track(src);
+    const fresh =
+      !this.analysed || this.noFrameCallback || this.frameSeq !== this.lastSeq;
+
+    if (fresh) {
     const { w: sw, h: sh } = sourceSize(src);
     if (!sw || !sh) return;
 
@@ -145,21 +201,10 @@ export class MediaSource implements Source {
     const targetW = cols;
     const targetH = rows;
     const srcAspect = sw / sh;
-    const dstAspect = (targetW * cellAspect) / targetH;
-
-    let dw = targetW;
-    let dh = targetH;
-    const wider = srcAspect > dstAspect;
-    const fill = this.opts.fit === "cover";
-    if (wider === fill) {
-      dh = targetH;
-      dw = (targetH * srcAspect) / cellAspect;
-    } else {
-      dw = targetW;
-      dh = (targetW * cellAspect) / srcAspect;
-    }
-    const dx = (targetW - dw) / 2;
-    const dy = (targetH - dh) / 2;
+    const { dx, dy, dw, dh } = placeFrame(
+      targetW, targetH, sw, sh, cellAspect,
+      this.opts.fit, this.opts.zoom, this.opts.fx, this.opts.fy
+    );
 
     this.ctx.clearRect(0, 0, cols, rows);
     try {
@@ -178,6 +223,11 @@ export class MediaSource implements Source {
       lum[i] = inv ? 1 - v / 255 : v / 255;
     }
 
+    this.lastSeq = this.frameSeq;
+    this.analysed = true;
+    }   // end fresh — everything below reshapes the cached luminance
+
+    const lum = this.lum;
     const { edgeBoost, gamma, floor, gain } = this.opts;
     const toneWeight = 1 - edgeBoost;
 
@@ -213,6 +263,7 @@ export class MediaSource implements Source {
     this.canvas = null;
     this.ctx = null;
     this.lum = new Float32Array(0);
+    this.analysed = false;
     this.w = this.h = 0;
   }
 }

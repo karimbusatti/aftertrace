@@ -1,5 +1,6 @@
 import type { Field } from "../field";
 import type { Source, SourceContext } from "./types";
+import { placeFrame } from "../grid";
 
 /**
  * A person, preserved.
@@ -84,6 +85,36 @@ export interface PortraitSourceOptions {
   subjectFloor?: number;
   gain?: number;
   fit?: "cover" | "contain";
+  /** Scale the drawn frame about the focus point. 1 = no crop. */
+  zoom?: number;
+  /** Normalised focus, 0..1 across the overflow. 0.5 centres. */
+  fx?: number;
+  fy?: number;
+
+  /**
+   * MOTION WEIGHTING — 0..1, 0 disables.
+   *
+   * A street is mostly architecture, and architecture is the least interesting
+   * thing a surveillance camera holds. Rendered on tone alone the buildings,
+   * road markings and parked cars carry as much ink as the people, and the
+   * field reads as texture rather than as a city with someone in it.
+   *
+   * The one signal that separates a pedestrian from a facade needs no model:
+   * pedestrians CHANGE between frames and facades do not. Motion energy is the
+   * absolute inter-frame luminance difference, held with a short decay so that
+   * someone who pauses does not blink out.
+   *
+   *   tone *= (1 - motionWeight) + motionWeight * motion
+   *
+   * At 0.6 a static cell keeps 40% of its tone — the city stays legible — and
+   * a moving cell keeps all of it. This is deliberately a weighting, not a
+   * mask: nothing is cut out, and the person still has to be found.
+   */
+  motionWeight?: number;
+  /** Scales the raw inter-frame difference into 0..1. */
+  motionGain?: number;
+  /** Per-analysed-frame decay of motion memory. */
+  motionDecay?: number;
 }
 
 type FrameSource = HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | ImageBitmap;
@@ -128,9 +159,38 @@ export class PortraitSource implements Source {
   private tone = new Float32Array(0);
   private maskBuf = new Float32Array(0);
   private bgRow = new Float32Array(0);
+  private prevLum = new Float32Array(0);
+  private motion = new Float32Array(0);
+  private motionPrimed = false;
   private hist = new Int32Array(HIST_BINS);
   private w = 0;
   private h = 0;
+
+  /**
+   * Skip the analysis when the video has not produced a new frame.
+   *
+   * The field runs at display rate; the footage is 24fps. Better than half of
+   * every second was spent pulling a frame off the decoder and re-deriving
+   * luminance, saturation, blur, mask and histogram for an image identical to
+   * the one already analysed — measured at up to 283ms in a single step.
+   *
+   * `requestVideoFrameCallback` says exactly when a new frame exists. When it
+   * has not, the cached tone and mask are written straight out, so the field
+   * still refreshes every frame (memory and labels keep moving) while the
+   * expensive part happens only 24 times a second.
+   */
+  private frameSeq = 0;
+  private lastSeq = -1;
+  private trackedEl: HTMLVideoElement | null = null;
+  /** No requestVideoFrameCallback here: never skip, correctness over speed. */
+  private noFrameCallback = false;
+  private dirty = true;
+  private lo = 0;
+  private hi = 1;
+  private bx0 = 0;
+  private bx1 = 0;
+  private by0 = 0;
+  private by1 = 0;
 
   constructor(id: string, src: FrameProvider, opts: PortraitSourceOptions = {}) {
     this.id = id;
@@ -149,11 +209,41 @@ export class PortraitSource implements Source {
       subjectFloor: opts.subjectFloor ?? 0.1,
       gain: opts.gain ?? 1,
       fit: opts.fit ?? "contain",
+      zoom: opts.zoom ?? 1,
+      fx: opts.fx ?? 0.5,
+      fy: opts.fy ?? 0.5,
+      motionWeight: opts.motionWeight ?? 0,
+      motionGain: opts.motionGain ?? 6,
+      motionDecay: opts.motionDecay ?? 0.92,
     };
   }
 
   configure(opts: PortraitSourceOptions): void {
     Object.assign(this.o, opts);
+    this.dirty = true;   // shaping changed: the cached analysis is stale
+  }
+
+  /** Follow the decoder so we know when a genuinely new frame has arrived. */
+  private track(src: FrameSource): void {
+    if (typeof HTMLVideoElement === "undefined" || !(src instanceof HTMLVideoElement)) {
+      this.noFrameCallback = true;
+      return;
+    }
+    if (this.trackedEl === src) return;
+    this.trackedEl = src;
+    const v = src as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    if (typeof v.requestVideoFrameCallback !== "function") {
+      this.noFrameCallback = true;
+      return;
+    }
+    this.noFrameCallback = false;
+    const step = () => {
+      this.frameSeq++;
+      v.requestVideoFrameCallback!(step);
+    };
+    v.requestVideoFrameCallback(step);
   }
 
   private resolve(): FrameSource | null {
@@ -163,6 +253,7 @@ export class PortraitSource implements Source {
 
   private ensure(cols: number, rows: number): boolean {
     if (this.canvas && this.w === cols && this.h === rows) return true;
+    this.dirty = true;
     if (typeof document === "undefined") return false;
     this.canvas = this.canvas ?? document.createElement("canvas");
     this.canvas.width = cols;
@@ -180,6 +271,9 @@ export class PortraitSource implements Source {
     this.tone = new Float32Array(n);
     this.maskBuf = new Float32Array(n);
     this.bgRow = new Float32Array(rows);
+    this.prevLum = new Float32Array(n);
+    this.motion = new Float32Array(n);
+    this.motionPrimed = false;
     this.w = cols;
     this.h = rows;
     return true;
@@ -217,25 +311,22 @@ export class PortraitSource implements Source {
     const { cols, rows } = field;
     if (!this.ensure(cols, rows) || !this.ctx) return;
 
+    this.track(src);
+    // Re-derive only when the decoder has actually advanced.
+    const recompute =
+      this.dirty || this.noFrameCallback || this.frameSeq !== this.lastSeq;
+
+    if (recompute) {
     const { w: sw, h: sh } = sizeOf(src);
     if (!sw || !sh) return;
 
     // Cells are ~1:2, so the drawing surface is anisotropic. Correcting here
     // is what stops every face coming out squashed.
     const cellAspect = ctx.grid.cellW / ctx.grid.cellH;
-    const srcAspect = sw / sh;
-    const dstAspect = (cols * cellAspect) / rows;
-    const fill = this.o.fit === "cover";
-    let dw: number, dh: number;
-    if (srcAspect > dstAspect === fill) {
-      dh = rows;
-      dw = (rows * srcAspect) / cellAspect;
-    } else {
-      dw = cols;
-      dh = (cols * cellAspect) / srcAspect;
-    }
-    const dx = (cols - dw) / 2;
-    const dy = (rows - dh) / 2;
+    const { dx, dy, dw, dh } = placeFrame(
+      cols, rows, sw, sh, cellAspect,
+      this.o.fit, this.o.zoom, this.o.fx, this.o.fy
+    );
 
     this.ctx.clearRect(0, 0, cols, rows);
     try {
@@ -251,6 +342,7 @@ export class PortraitSource implements Source {
     const y0 = Math.max(0, Math.ceil(dy));
     const y1 = Math.min(rows, Math.floor(dy + dh));
     if (x1 - x0 < 2 || y1 - y0 < 2) return;
+    this.bx0 = x0; this.bx1 = x1; this.by0 = y0; this.by1 = y1;
 
     const data = this.ctx.getImageData(0, 0, cols, rows).data;
     const { lum, sat, inside, blur, tone, maskBuf, bgRow, hist } = this;
@@ -272,6 +364,27 @@ export class PortraitSource implements Source {
         const mn = R < G ? (R < B ? R : B) : G < B ? G : B;
         sat[i] = mx > 0 ? (mx - mn) / mx : 0;
         inside[i] = 1;
+      }
+    }
+
+    // --- motion energy ------------------------------------------------------
+    if (this.o.motionWeight > 0) {
+      const { prevLum, motion } = this;
+      const g = this.o.motionGain;
+      const dec = this.o.motionDecay;
+      if (!this.motionPrimed) {
+        // Start fully "moving" so the first frame looks normal; the static
+        // parts then settle out over the next half-second on their own.
+        motion.fill(1);
+        prevLum.set(lum);
+        this.motionPrimed = true;
+      } else {
+        for (let i = 0; i < lum.length; i++) {
+          const d = Math.abs(lum[i] - prevLum[i]) * g;
+          const faded = motion[i] * dec;
+          motion[i] = d > faded ? (d > 1 ? 1 : d) : faded;
+          prevLum[i] = lum[i];
+        }
       }
     }
 
@@ -412,9 +525,24 @@ export class PortraitSource implements Source {
         if (hi - lo < 0.08) { lo = 0; hi = 1; }   // degenerate: leave alone
       }
     }
-    const invRange = 1 / Math.max(1e-4, hi - lo);
+    this.lo = lo;
+    this.hi = hi;
+    this.lastSeq = this.frameSeq;
+    this.dirty = false;
+    }   // end recompute
 
     // --- pass 2: write ------------------------------------------------------
+    //
+    // Always runs, even on a repeated video frame: `beginFrame` clears the
+    // per-frame buffers, so the field would otherwise blink out between decoded
+    // frames. Only the analysis above is skipped.
+    const { inside, maskBuf, tone } = this;
+    const { isolate, gamma, gain, subjectFloor, motionWeight } = this.o;
+    const x0 = this.bx0, x1 = this.bx1, y0 = this.by0, y1 = this.by1;
+    if (x1 - x0 < 2 || y1 - y0 < 2) return;
+    const invRange = 1 / Math.max(1e-4, this.hi - this.lo);
+    const lo = this.lo;
+
     for (let r = y0; r < y1; r++) {
       const off = r * cols;
       for (let c = x0; c < x1; c++) {
@@ -426,6 +554,11 @@ export class PortraitSource implements Source {
         let t = (tone[i] - lo) * invRange;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         t = Math.pow(t, gamma) * gain;
+
+        if (motionWeight > 0) {
+          const mv = this.motion[i];
+          t *= 1 - motionWeight + motionWeight * (mv > 1 ? 1 : mv);
+        }
 
         if (isolate) {
           // Lift so a black shirt still reads as a body rather than a hole,
@@ -448,6 +581,7 @@ export class PortraitSource implements Source {
     this.ctx = null;
     this.lum = this.sat = this.blur = this.blurTmp = new Float32Array(0);
     this.tone = this.maskBuf = this.bgRow = new Float32Array(0);
+    this.prevLum = this.motion = new Float32Array(0);
     this.inside = new Uint8Array(0);
     this.w = this.h = 0;
   }

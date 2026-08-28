@@ -140,3 +140,43 @@ export function cellAt(
   if (col < 0 || row < 0 || col >= grid.cols || row >= grid.rows) return null;
   return { col, row };
 }
+
+/**
+ * Aspect-correct placement of a frame into the cell grid, with an optional
+ * crop.
+ *
+ * Cells are about 1:1.9, so the drawing surface is anisotropic and a frame
+ * dropped straight into it comes out squat. `zoom` then scales the drawn image
+ * about a normalised focus point, which is how a composition crops INTO a
+ * frame instead of always showing it centred — the difference between a plate
+ * and a camera that happens to be pointing somewhere.
+ *
+ * fx/fy are 0..1 across the overflow, so 0.5 is centred, 0 is flush to the
+ * left/top edge and 1 is flush to the right/bottom.
+ */
+export function placeFrame(
+  cols: number,
+  rows: number,
+  srcW: number,
+  srcH: number,
+  cellAspect: number,
+  fit: "cover" | "contain",
+  zoom = 1,
+  fx = 0.5,
+  fy = 0.5
+): { dx: number; dy: number; dw: number; dh: number } {
+  const srcAspect = srcW / srcH;
+  const dstAspect = (cols * cellAspect) / rows;
+  const fill = fit === "cover";
+  let dw: number, dh: number;
+  if (srcAspect > dstAspect === fill) {
+    dh = rows;
+    dw = (rows * srcAspect) / cellAspect;
+  } else {
+    dw = cols;
+    dh = (cols * cellAspect) / srcAspect;
+  }
+  dw *= zoom;
+  dh *= zoom;
+  return { dx: (cols - dw) * fx, dy: (rows - dh) * fy, dw, dh };
+}

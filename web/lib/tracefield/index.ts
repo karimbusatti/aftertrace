@@ -1,12 +1,13 @@
 export { Compositor, type CompositorOptions } from "./compositor";
 export { Field, decayForHalfLife, NO_OVERRIDE } from "./field";
 export {
+  placeFrame,
   DEFAULT_GRID, MOBILE_MAX_CELLS, measureGrid, measureCellWidth,
   invalidateGridCache, cellAt, type GridMetrics, type GridOptions,
 } from "./grid";
 export {
   TRACE_RAMP, TRACE_RAMP_SHORT, TRACE_RAMP_EDGE,
-  MEDIA_RAMP, MEDIA_RAMP_SHORT, RAMPS, BLANK,
+  MEDIA_RAMP, MEDIA_RAMP_SHORT, RESIDUE_RAMP, RAMPS, BLANK,
   buildLookup, type Ramp,
 } from "./ramp";
 export { createRenderer, SinglePreRenderer, RowRenderer, type Renderer } from "./renderer";

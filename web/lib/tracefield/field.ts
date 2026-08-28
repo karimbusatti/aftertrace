@@ -105,7 +105,7 @@ export class Field {
    * DOWN as soon as the subject left. Taking the max keeps the strongest thing
    * ever seen at that cell and lets only time remove it.
    */
-  commit(decayPerFrame: number, diffusion = 0): void {
+  commit(decayPerFrame: number, diffusion = 0, floor = 0): void {
     const { current, history, size } = this;
     for (let i = 0; i < size; i++) {
       const faded = history[i] * decayPerFrame;
@@ -113,6 +113,43 @@ export class Field {
       history[i] = cur > faded ? cur : faded;
     }
     if (diffusion > 0) this.diffuse(diffusion);
+    if (floor > 0) this.erode(floor);
+  }
+
+  /**
+   * Let a trace lose its rectangle.
+   *
+   * A block that has been looking at video has SOME history in every cell it
+   * covers, so a fading memory fades as a rectangle — and a rectangle exposes
+   * the media container, which is the one thing a piece of evidence must never
+   * look like.
+   *
+   * Cutting everything below a persistence floor leaves only what the machine
+   * held strongly, which is the subject rather than the frame around it. The
+   * neighbour test then removes isolated survivors, so the boundary that
+   * remains is ragged and follows the subject: there is no top, bottom, left or
+   * right to it. This is derived entirely from the temporal buffer — nothing
+   * here is drawn, masked or shaped by hand.
+   */
+  private erode(floor: number): void {
+    const { history, scratch, cols, rows } = this;
+    scratch.set(history);
+    for (let r = 0; r < rows; r++) {
+      const off = r * cols;
+      for (let c = 0; c < cols; c++) {
+        const i = off + c;
+        const h = scratch[i];
+        if (h <= 0) continue;
+        if (h < floor) { history[i] = 0; continue; }
+        // Survivors need company: a lone strong cell is noise, not structure.
+        let n = 0;
+        if (c > 0 && scratch[i - 1] >= floor) n++;
+        if (c < cols - 1 && scratch[i + 1] >= floor) n++;
+        if (r > 0 && scratch[i - cols] >= floor) n++;
+        if (r < rows - 1 && scratch[i + cols] >= floor) n++;
+        if (n < 2) history[i] = 0;
+      }
+    }
   }
 
   /**

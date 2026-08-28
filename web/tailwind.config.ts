@@ -30,6 +30,9 @@ const config: Config = {
       fontFamily: {
         // Set by next/font in layout.tsx.
         sans: ["var(--font-grotesk)", "system-ui", "sans-serif"],
+        // The human voice. Single token so the face can be swapped without
+        // touching a single composition.
+        human: ["var(--font-human)", "Georgia", "serif"],
         mono: ["var(--font-mono)", "ui-monospace", "monospace"],
       },
       letterSpacing: {

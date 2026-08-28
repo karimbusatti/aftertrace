@@ -24,6 +24,12 @@ export interface CompositorOptions {
    * from how fast it loses brightness. See `Field.diffuse`.
    */
   historyDiffusion?: number;
+  /**
+   * 0..1. Persistence below this is cut to nothing, and lone survivors with
+   * fewer than two strong neighbours go too. Used to stop a fading trace from
+   * fading as a rectangle. See `Field.erode`.
+   */
+  historyFloor?: number;
   renderer?: "single-pre" | "row";
   /** Cap the loop. 0 runs at display rate. */
   maxFps?: number;
@@ -47,6 +53,7 @@ export class Compositor {
   gamma: number;
   historyMs: number;
   historyDiffusion: number;
+  historyFloor: number;
   maxFps: number;
 
   /** Rolling stats for the benchmark page. */
@@ -61,6 +68,7 @@ export class Compositor {
     this.gamma = opts.gamma ?? 1;
     this.historyMs = opts.historyMs ?? 0;
     this.historyDiffusion = opts.historyDiffusion ?? 0;
+    this.historyFloor = opts.historyFloor ?? 0;
     this.maxFps = opts.maxFps ?? 0;
 
     const r = host.getBoundingClientRect();
@@ -139,7 +147,11 @@ export class Compositor {
     // With history disabled the current frame IS the output, so copy it
     // across rather than branching in the renderer's hot loop.
     if (this.historyMs > 0) {
-      this.field.commit(decayForHalfLife(this.historyMs, dt * 1000), this.historyDiffusion);
+      this.field.commit(
+        decayForHalfLife(this.historyMs, dt * 1000),
+        this.historyDiffusion,
+        this.historyFloor
+      );
     } else {
       this.field.history.set(this.field.current);
     }
@@ -165,8 +177,18 @@ export class Compositor {
     this.running = true;
     this.startT = performance.now();
     this.lastT = 0;
+    this.accum = 0;
 
     const frameBudget = this.maxFps > 0 ? 1000 / this.maxFps : 0;
+    // The cap needs its own clock.
+    //
+    // This previously accumulated against `lastT`, which is written only by
+    // step(). step() runs only once the accumulator passes the budget, and the
+    // accumulator advanced only when step() had run — so with any maxFps set,
+    // `now - (this.lastT || now)` was always zero and the field rendered
+    // nothing at all, permanently. Nothing in the app passed maxFps, so the
+    // deadlock sat here unnoticed until a composition asked for 30fps.
+    let prevFrame = 0;
 
     const loop = (now: number) => {
       if (!this.running) return;
@@ -176,7 +198,8 @@ export class Compositor {
       if (typeof document !== "undefined" && document.hidden) return;
 
       if (frameBudget > 0) {
-        this.accum += now - (this.lastT || now);
+        this.accum += prevFrame ? now - prevFrame : frameBudget;
+        prevFrame = now;
         if (this.accum < frameBudget) return;
         this.accum = 0;
       }
