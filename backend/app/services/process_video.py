@@ -227,6 +227,8 @@ def process_video(
     effects: list[str] | None = None,
     segment_duration_s: float | None = 0.5,
     progress_cb: "Callable[..., None] | None" = None,
+    max_edge: int | None = None,
+    max_seconds: float | None = None,
 ) -> ProcessingMetadata:
     """
     Process a video with Aftertrace visual effects.
@@ -245,6 +247,16 @@ def process_video(
         mode: "single" or "sequence"
         effects: List of effect IDs for sequence mode
         segment_duration_s: Duration of each segment in sequence mode (seconds)
+        max_edge: Cap the output's longest edge below the normal ceiling. Used
+                  for browsing proxies, which are watched at phone size and do
+                  not need to carry a finished render's resolution.
+        max_seconds: Stop after this much of the clip. Also for proxies: the
+                  point of one is to answer "what does this effect do to my
+                  footage", and two or three seconds answers it.
+
+    Both default to None, in which case nothing about the render changes. The
+    EFFECT IS NEVER SIMPLIFIED by either — same pipeline, same parameters, same
+    measurements, fewer pixels and fewer frames.
     
     Returns:
         ProcessingMetadata with stats about the processing.
@@ -326,11 +338,19 @@ def process_video(
         in_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
+        frame_limit: int | None = None
+        if max_seconds is not None and fps > 0:
+            capped = int(round(max_seconds * fps))
+            if capped > 0 and (total_frames <= 0 or capped < total_frames):
+                frame_limit = capped
+                total_frames = capped
+
         # Determine processing/output resolution: downscale so the longest edge is
-        # at most MAX_OUTPUT_EDGE. Dimensions are forced even for H.264 (yuv420p).
+        # at most the ceiling. Dimensions are forced even for H.264 (yuv420p).
+        edge_ceiling = MAX_OUTPUT_EDGE if max_edge is None else max(64, min(MAX_OUTPUT_EDGE, max_edge))
         longest_edge = max(in_width, in_height)
-        if longest_edge > MAX_OUTPUT_EDGE:
-            scale = MAX_OUTPUT_EDGE / longest_edge
+        if longest_edge > edge_ceiling:
+            scale = edge_ceiling / longest_edge
             width = int(round(in_width * scale))
             height = int(round(in_height * scale))
         else:
@@ -573,6 +593,12 @@ def process_video(
         report(phase="rendering")
     
         while True:
+            # Only a proxy is bounded here. `total_frames` comes from the
+            # container and is unreliable on some files — zero, or wrong — so
+            # bounding every render by it would risk truncating a real one to
+            # nothing. `frame_limit` is set only when a cap was asked for.
+            if frame_limit is not None and frame_idx >= frame_limit:
+                break
             ret, frame = cap.read()
             if not ret:
                 break

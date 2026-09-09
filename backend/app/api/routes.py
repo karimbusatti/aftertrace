@@ -135,6 +135,9 @@ async def process_video_endpoint(
     mode: Optional[str] = Form(default="single"),
     effects: Optional[str] = Form(default=None),  # JSON array of effect IDs
     segment_duration_s: Optional[float] = Form(default=0.5),
+    # Browsing proxies. Both optional; omitting them renders exactly as before.
+    max_edge: Optional[int] = Form(default=None),
+    max_seconds: Optional[float] = Form(default=None),
     # Legacy composition support
     composition: Optional[str] = Form(default=None),
 ):
@@ -148,6 +151,8 @@ async def process_video_endpoint(
         mode: "single" or "sequence"
         effects: JSON array of effect IDs (for sequence mode)
         segment_duration_s: Duration of each effect segment in sequence mode
+        max_edge: Cap the output's longest edge. For browsing proxies only.
+        max_seconds: Render only this much of the clip. For browsing proxies only.
         composition: Legacy JSON string of effect sequence (deprecated)
     
     Returns:
@@ -259,6 +264,8 @@ async def process_video_endpoint(
                     effects=effects_list,
                     segment_duration_s=segment_duration_s,
                     progress_cb=on_progress,
+                    max_edge=max_edge,
+                    max_seconds=max_seconds,
                 )
             except Exception as exc:
                 input_path.unlink(missing_ok=True)
