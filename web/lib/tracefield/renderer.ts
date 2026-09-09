@@ -17,7 +17,7 @@ export interface Renderer {
   resize(grid: GridMetrics): void;
   render(field: Field, ramp: Ramp, gamma?: number): void;
   destroy(): void;
-  /** Cheap counter for the benchmark: DOM writes performed last frame. */
+  /** Cheap counter: draw calls performed last frame. */
   readonly writes: number;
 }
 
@@ -191,6 +191,15 @@ export class RowRenderer implements Renderer {
   }
 }
 
-export function createRenderer(kind: "single-pre" | "row"): Renderer {
+export type RendererKind = "single-pre" | "row" | "canvas";
+
+export function createRenderer(kind: RendererKind): Renderer {
+  if (kind === "canvas") {
+    // Imported lazily so the DOM renderers stay free of a canvas dependency
+    // and nothing that only draws text pulls the export path into its bundle.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { CanvasTraceRenderer } = require("./renderer-canvas") as typeof import("./renderer-canvas");
+    return new CanvasTraceRenderer();
+  }
   return kind === "row" ? new RowRenderer() : new SinglePreRenderer();
 }

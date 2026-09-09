@@ -30,7 +30,7 @@ export interface CompositorOptions {
    * fading as a rectangle. See `Field.erode`.
    */
   historyFloor?: number;
-  renderer?: "single-pre" | "row";
+  renderer?: import("./renderer").RendererKind;
   /** Cap the loop. 0 runs at display rate. */
   maxFps?: number;
 }
@@ -110,7 +110,7 @@ export class Compositor {
     return this.field;
   }
 
-  setRenderer(kind: "single-pre" | "row"): void {
+  setRenderer(kind: import("./renderer").RendererKind): void {
     this.renderer.destroy();
     this.renderer = createRenderer(kind);
     this.renderer.mount(this.host, this.grid);
