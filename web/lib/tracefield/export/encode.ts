@@ -58,6 +58,11 @@ export interface ExportRequest {
   cellScale?: number;
   /** The browser's cell budget. Must match, or the grids differ. */
   maxCells?: number;
+  /**
+   * Flip the picture left-right. A front camera is previewed as a mirror, and
+   * the file should be the picture the visitor watched themselves in.
+   */
+  mirror?: boolean;
   fps: number;
   /** Seconds to render. Clamped to the clip. */
   seconds: number;
@@ -331,24 +336,35 @@ export async function exportTracefield(req: ExportRequest): Promise<ExportResult
      * runs of one clip, two agreed exactly and the third diverged for its
      * first ninety frames from precisely this.
      */
+    // First, readable at all. Generous: a phone that has just finished
+    // recording may take a while to hand the file over, and a busy one longer.
     await new Promise<void>((resolve, reject) => {
+      if (video.readyState >= 2) return resolve();
+      const ok = () => { cleanup(); resolve(); };
+      const fail = () => { cleanup(); reject(new Error("the clip could not be read")); };
+      const cap = setTimeout(fail, 30000);
+      const cleanup = () => {
+        clearTimeout(cap);
+        video.removeEventListener("loadeddata", ok);
+        video.removeEventListener("error", fail);
+      };
+      video.addEventListener("loadeddata", ok);
+      video.addEventListener("error", fail);
+    });
+    // Then, briefly, fully buffered — a better start for the first seeks, but
+    // never a reason to refuse a clip that is already readable.
+    await new Promise<void>((resolve) => {
       if (video.readyState >= 4) return resolve();
       const ok = () => { if (video.readyState >= 4) { cleanup(); resolve(); } };
-      const fail = () => { cleanup(); reject(new Error("the clip could not be read")); };
       const cleanup = () => {
         clearTimeout(cap);
         video.removeEventListener("canplaythrough", ok);
         video.removeEventListener("progress", ok);
-        video.removeEventListener("error", fail);
       };
-      // A clip that never reports HAVE_ENOUGH_DATA must not hang the export;
-      // it will simply be seeked on a colder decoder.
       const cap = setTimeout(() => { cleanup(); resolve(); }, 5000);
       video.addEventListener("canplaythrough", ok);
       video.addEventListener("progress", ok);
-      video.addEventListener("error", fail, { once: true });
     });
-    if (video.readyState < 2) throw new Error("the clip could not be read");
 
     // A WebM recorded in the browser has no duration in its header — the
     // recorder cannot know it in advance — and reports Infinity. Seeking far
@@ -472,7 +488,9 @@ export async function exportTracefield(req: ExportRequest): Promise<ExportResult
 
       octx.fillStyle = req.background;
       octx.fillRect(0, 0, width, height);
+      if (req.mirror) { octx.save(); octx.translate(width, 0); octx.scale(-1, 1); }
       for (const cv of canvases) octx.drawImage(cv, 0, 0, width, height);
+      if (req.mirror) octx.restore();
 
       req.onFrame?.(n, out, video);
 

@@ -42,16 +42,23 @@ export function closeCamera(stream: MediaStream | null | undefined): void {
   stream?.getTracks().forEach((t) => t.stop());
 }
 
-/** The best container this browser can record into, seekable first. */
+/**
+ * The container to record into.
+ *
+ * WebM first wherever it exists: Chrome's WebM recorder is long-established,
+ * where its MP4 recorder is recent and was measured returning an empty file
+ * under load. Safari cannot record WebM at all, so an iPhone falls through to
+ * MP4, which is its native and reliable path. The one cost of WebM — no
+ * duration in the header — is repaired by the exporter before it seeks.
+ */
 function recorderType(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
-  const prefs = [
-    "video/mp4;codecs=avc1",
-    "video/mp4",
-    "video/webm;codecs=vp9",
-    "video/webm;codecs=vp8",
-    "video/webm",
-  ];
+  const webm = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const mp4 = ["video/mp4;codecs=avc1", "video/mp4"];
+  // Newer Safari can record WebM too, but its own MP4 is the path it plays
+  // and seeks reliably, so Apple devices keep MP4.
+  const apple = typeof navigator !== "undefined" && /Apple/.test(navigator.vendor);
+  const prefs = apple ? [...mp4, ...webm] : [...webm, ...mp4];
   return prefs.find((t) => MediaRecorder.isTypeSupported(t));
 }
 
@@ -86,7 +93,11 @@ export function record(stream: MediaStream, maxS = MAX_RECORD_S): Recording {
   return {
     stop() {
       window.clearTimeout(limit);
-      if (rec.state !== "inactive") rec.stop();
+      if (rec.state !== "inactive") {
+        // Flush what is buffered before stopping, so a short take is not lost.
+        try { rec.requestData(); } catch { /* not recording */ }
+        rec.stop();
+      }
     },
     done,
   };

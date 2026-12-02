@@ -139,6 +139,7 @@ export default function BrowserProduction() {
   const recRef = useRef<Recording | null>(null);
   const ownUrl = useRef<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const captureRef = useRef<HTMLInputElement>(null);
   const [stats, setStats] = useState({ cells: 0, ms: 0, layers: 0, swipeMs: 0, alterMs: 0 });
   const [job, setJob] = useState<Job>({ state: "idle" });
   const [inspectAt, setInspectAt] = useState(0);
@@ -349,23 +350,25 @@ export default function BrowserProduction() {
     } catch (err) {
       const name = err instanceof DOMException ? err.name : "";
       setCamError(
-        name === "NotAllowedError" ? "camera not allowed"
-          : name === "NotFoundError" ? "no camera found"
-            : "the camera could not be opened"
+        name === "NotAllowedError" ? "no camera \u2014 not allowed"
+          : name === "NotFoundError" ? "no camera \u2014 none found"
+            : "no camera \u2014 it could not be opened"
       );
     }
   }, [live]);
 
   /** A file the visitor recorded or chose becomes the source. */
-  const adoptClip = useCallback((blob: Blob) => {
+  const adoptClip = useCallback((blob: Blob): string => {
     if (ownUrl.current) URL.revokeObjectURL(ownUrl.current);
     const url = URL.createObjectURL(blob);
     ownUrl.current = url;
+    blobRef.current = Promise.resolve(blob);
     setFraming("own");
     setClip(url);
     setSource("own");
     setEngaged(true);
     setCutAt(Date.now());
+    return url;
   }, []);
 
   const closeLive = useCallback(() => {
@@ -389,11 +392,14 @@ export default function BrowserProduction() {
     setRecAt(Date.now());
     try {
       const blob = await r.done;
+      const mirror = live.facing === "user";
       closeCamera(live.stream);
       setLive(null);
-      adoptClip(blob);
+      // Straight into the perception that was on screen while filming: the
+      // visitor chose the treatment, then filmed into it.
+      void makeRef.current(adoptClip(blob), { mirror });
     } catch (err) {
-      setCamError(err instanceof Error ? err.message : "the recording failed");
+      setCamError(`not recorded \u2014 ${err instanceof Error ? err.message : "the recording failed"}`);
     } finally {
       recRef.current = null;
       setRecAt(0);
@@ -413,12 +419,14 @@ export default function BrowserProduction() {
   }, [live]);
 
   // ── make video ────────────────────────────────────────────────────────
-  const make = useCallback(async () => {
+  const make = useCallback(async (from?: unknown, opts?: { mirror?: boolean }) => {
     if (job.state === "working") return;
     // LOCK. Everything the file depends on is copied here and nothing below
     // reads the browser's live state again — swiping away mid-render cannot
-    // change what is being made.
-    const locked = { effect, alter, clip, w: stage.w, h: stage.h };
+    // change what is being made. A recording that has only just finished is
+    // passed in directly, because the state holding it has not landed yet.
+    const src = typeof from === "string" ? from : clip;
+    const locked = { effect, alter, clip: src, w: stage.w, h: stage.h, mirror: !!opts?.mirror };
     const ac = new AbortController();
     abortRef.current = ac;
     setAltering(false);
@@ -439,6 +447,7 @@ export default function BrowserProduction() {
         maxCells: maxCellsFor(locked.w, locked.h),
         fps: EXPORT_FPS,
         seconds: EXPORT_MAX_SECONDS,
+        mirror: locked.mirror,
         signal: ac.signal,
         onProgress: (p) => setJob((j) => (j.state === "working" ? { ...j, p } : j)),
       });
@@ -462,6 +471,8 @@ export default function BrowserProduction() {
       });
     }
   }, [job.state, effect, alter, clip, stage.w, stage.h]);
+  const makeRef = useRef(make);
+  makeRef.current = make;
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -570,7 +581,6 @@ export default function BrowserProduction() {
   useEffect(() => {
     if (sinceCut > ENGAGED_MS) setEngaged(true);
   }, [sinceCut]);
-  const showActions = engaged && job.state !== "working";
 
   // ── what the job is doing to the screen ───────────────────────────────
   const working = job.state === "working";
@@ -612,6 +622,18 @@ export default function BrowserProduction() {
         onContextMenu={(e) => e.preventDefault()}
       >
         <input
+          ref={captureRef}
+          type="file"
+          accept="video/*"
+          capture="user"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void makeRef.current(adoptClip(f), { mirror: true });
+          }}
+        />
+        <input
           ref={fileRef}
           type="file"
           accept="video/*"
@@ -621,7 +643,7 @@ export default function BrowserProduction() {
             e.target.value = "";
             if (!f) return;
             if (live) { closeCamera(live.stream); setLive(null); }
-            adoptClip(f);
+            void makeRef.current(adoptClip(f));
           }}
         />
 
@@ -780,18 +802,27 @@ export default function BrowserProduction() {
                       alter
                     </button>
                   )}
-                  {showActions && !altering && (
+                  {!altering && (
                     <div style={S.actions}>
-                      {cameraAvailable() && (
-                        <button onClick={() => void startCamera("user")} style={{ ...S.action, color: "#b4b4ad" }}>
-                          film
+                      {/* The clip they already filmed, in this perception. */}
+                      {source === "own" && job.state !== "failed" && (
+                        <button onClick={() => void make()} style={{ ...S.action, color: "#b4b4ad" }}>
+                          make again
                         </button>
                       )}
                       <button onClick={() => fileRef.current?.click()} style={{ ...S.action, color: "#b4b4ad" }}>
                         upload
                       </button>
-                      <button onClick={make} style={S.primary}>
-                        {job.state === "failed" ? "try again" : "make video"}
+                      {/* THE action: film yourself in the perception on screen. */}
+                      <button
+                        onClick={() => {
+                          if (job.state === "failed" && source === "own") { void make(); return; }
+                          if (cameraAvailable()) void startCamera("user");
+                          else captureRef.current?.click();
+                        }}
+                        style={S.primary}
+                      >
+                        {job.state === "failed" && source === "own" ? "try again" : "film"}
                       </button>
                     </div>
                   )}
@@ -803,10 +834,10 @@ export default function BrowserProduction() {
             {(live || camError) && (
               <p style={{ ...S.machine, color: recAt ? "#f0f0ec" : "#8d8d86" }}>
                 {camError
-                  ? `NO CAMERA \u2014 ${camError.toUpperCase()}`
+                  ? camError.toUpperCase()
                   : recAt
                     ? `REC\u2003${((now - recAt) / 1000).toFixed(1).padStart(4, "0")}S / ${MAX_RECORD_S}S`
-                    : "LIVE\u2003READING YOU"}
+                    : `FILMING IN\u2003${effect.name}`}
               </p>
             )}
 
@@ -889,7 +920,20 @@ export default function BrowserProduction() {
                 >
                   {inspecting ? "back" : "inspect"}
                 </button>
-                <button onClick={save} style={S.primary}>save</button>
+                <div style={S.actions}>
+                  {!inspecting && (
+                    // Back to the perceptions, with the visitor's clip still
+                    // loaded: another treatment of the same footage is one
+                    // swipe and "make again" away.
+                    <button
+                      onClick={() => { setJob({ state: "idle" }); setInspectAt(0); setEngaged(true); setCutAt(Date.now()); }}
+                      style={{ ...S.action, color: "#b4b4ad" }}
+                    >
+                      again
+                    </button>
+                  )}
+                  <button onClick={save} style={S.primary}>save</button>
+                </div>
               </div>
             )}
           </div>

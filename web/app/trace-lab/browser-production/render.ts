@@ -57,6 +57,8 @@ export interface RenderRequest {
   /** The glyph multiplier the field was browsed at. */
   cellScale?: number;
   maxCells?: number;
+  /** Flip left-right, as a front camera's preview is shown. */
+  mirror?: boolean;
   fps: number;
   seconds: number;
   onProgress?: (p: RenderProgress) => void;
@@ -87,6 +89,7 @@ export async function makeVideo(req: RenderRequest): Promise<RenderOutcome> {
       scale: req.scale,
       cellScale: req.cellScale,
       maxCells: req.maxCells,
+      mirror: req.mirror,
       fps: req.fps,
       seconds: req.seconds,
       alter: req.alter,
