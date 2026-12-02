@@ -56,6 +56,8 @@ export interface ExportRequest {
   scale: number;
   /** The glyph multiplier the browser used. Must match, or the grids differ. */
   cellScale?: number;
+  /** The browser's cell budget. Must match, or the grids differ. */
+  maxCells?: number;
   fps: number;
   /** Seconds to render. Clamped to the clip. */
   seconds: number;
@@ -348,6 +350,21 @@ export async function exportTracefield(req: ExportRequest): Promise<ExportResult
     });
     if (video.readyState < 2) throw new Error("the clip could not be read");
 
+    // A WebM recorded in the browser has no duration in its header — the
+    // recorder cannot know it in advance — and reports Infinity. Seeking far
+    // past the end makes the decoder scan to the real end and publish it.
+    if (!Number.isFinite(video.duration)) {
+      await new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(cap); video.removeEventListener("durationchange", check); resolve(); };
+        const check = () => { if (Number.isFinite(video.duration)) done(); };
+        const cap = setTimeout(done, 4000);
+        video.addEventListener("durationchange", check);
+        video.currentTime = 1e7;
+      });
+      video.currentTime = 0;
+      await waitForSeek(video);
+    }
+
     const duration = Number.isFinite(video.duration) ? video.duration : req.seconds;
     const available = Math.max(1, Math.floor(Math.min(req.seconds, duration) * req.fps));
     // Never spend more than a fifth of a short clip warming up.
@@ -368,7 +385,7 @@ export async function exportTracefield(req: ExportRequest): Promise<ExportResult
           letterSpacing: 0,
           // The browser's ceiling, exactly. A different cap would silently
           // coarsen the grid and the export would stop matching the screen.
-          maxCells: 14000,
+          maxCells: req.maxCells ?? 14000,
         },
         ramp: layer.ramp,
         gamma: layer.gamma ?? 1,

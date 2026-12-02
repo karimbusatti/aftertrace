@@ -38,10 +38,26 @@ const T = {
   // after the tap
   dissolve: 0, dissolveEnd: 650,
   name: 380, nameEnd: 1350,
-  hold: 1350, holdEnd: 1950,
-  zoom: 1950, zoomEnd: 2750,
-  fade: 2850, fadeEnd: 3300,
+  // The zoom, after Aino's: not one smooth push but a held logo, then cuts
+  // to larger and larger views of one letter, each creeping forward, each in
+  // a different material and brighter than the last — redrawn on the SAME
+  // fine grid every time, so the characters never become blocks. Then the
+  // screen fills, a beat of black, and the cover lifts.
+  zoom: 1350,
+  fill: 2790, black: 2870, fade: 3020, fadeEnd: 3420,
 } as const;
+
+/**
+ * The zoom steps: when each starts (ms after the tap), the scale it cuts to,
+ * how far it creeps before the next cut, and what the letter is made of.
+ */
+const STEPS: { at: number; scale: number; creep: number; fill: string; edge: string; tone: number }[] = [
+  { at: 1350, scale: 1.0, creep: 1.045, fill: "=", edge: "-_", tone: 3 },
+  { at: 1880, scale: 1.03, creep: 1.03, fill: "|", edge: "::", tone: 2 },
+  { at: 2150, scale: 2.7, creep: 1.07, fill: "=", edge: "-_", tone: 3 },
+  { at: 2420, scale: 5.6, creep: 1.08, fill: "Z", edge: "77", tone: 3 },
+  { at: 2620, scale: 11.5, creep: 1.12, fill: "N", edge: "##", tone: 3 },
+];
 
 /** The browser is told it may bring its chrome in at this point after the tap. */
 const ENTER_AT = T.fade;
@@ -106,22 +122,72 @@ interface Props {
   cell: number;
   video: () => HTMLVideoElement | null;
   reducedMotion: boolean;
+  /** The visitor tapped: the take toward the browser has started. */
+  onBegin?: () => void;
   onEnter: () => void;
   onDone: () => void;
 }
 
-export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDone }: Props) {
+export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEnter, onDone }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLSpanElement>(null);
   const tapAt = useRef(0);
   const startRef = useRef(0);
   const pointer = useRef({ x: 0, y: 0, active: false, downX: 0, downY: 0, down: false });
+  /**
+   * The phone's own tilt, as a direction for the eye to look.
+   *
+   * Neutral is however the visitor happens to be holding it, and it drifts
+   * slowly toward how they hold it now, so the eye looks AT them rather than
+   * at an imagined upright phone.
+   */
+  const tilt = useRef({ active: false, yaw: 0, pitch: 0, b0: NaN, g0: NaN });
+  // "off": no sensor; "ask": iOS, needs a tap to allow; "on": streaming.
+  const [motion, setMotion] = useState<"off" | "ask" | "on">("off");
   const [ready, setReady] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [touch, setTouch] = useState(true);
   // The rule draws first, before anything else is on screen.
   const [booted, setBooted] = useState(false);
+
+  // ── the phone's tilt ────────────────────────────────────────────────────
+  const listen = useCallback(() => {
+    const onOrient = (e: DeviceOrientationEvent) => {
+      if (e.beta == null || e.gamma == null) return;
+      const t = tilt.current;
+      if (Number.isNaN(t.b0)) { t.b0 = e.beta; t.g0 = e.gamma; }
+      // Drift toward the current grip over a few seconds.
+      t.b0 += (e.beta - t.b0) * 0.004;
+      t.g0 += (e.gamma - t.g0) * 0.004;
+      // The eye keeps looking at the visitor: tip the phone to the right and,
+      // relative to the screen, the visitor is now to the left.
+      t.yaw = Math.max(-0.95, Math.min(0.95, -(e.gamma - t.g0) / 26));
+      t.pitch = Math.max(-0.75, Math.min(0.75, -(e.beta - t.b0) / 30));
+      t.active = true;
+      setMotion("on");
+    };
+    window.addEventListener("deviceorientation", onOrient);
+    return () => window.removeEventListener("deviceorientation", onOrient);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("DeviceOrientationEvent" in window)) return;
+    const DOE = window.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+    // iOS asks first, and only from inside a tap.
+    if (typeof DOE.requestPermission === "function") { setMotion("ask"); return; }
+    return listen();
+  }, [listen]);
+
+  const allowMotion = useCallback(async () => {
+    const DOE = window.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
+    try {
+      if ((await DOE.requestPermission?.()) === "granted") listen();
+      else setMotion("off");
+    } catch {
+      setMotion("off");
+    }
+  }, [listen]);
 
   useEffect(() => {
     setTouch(!window.matchMedia("(hover: hover)").matches);
@@ -133,6 +199,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
     if (tapAt.current) return;
     tapAt.current = performance.now();
     setLeaving(true);
+    onBegin?.();
     if (reducedMotion) {
       onEnter();
       onDone();
@@ -140,7 +207,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
     }
     window.setTimeout(onEnter, ENTER_AT);
     window.setTimeout(onDone, T.fadeEnd);
-  }, [onEnter, onDone, reducedMotion]);
+  }, [onBegin, onEnter, onDone, reducedMotion]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -216,38 +283,67 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
     const lines = stacked ? ["AFTER", "TRACE"] : [NAME];
     const mask = new Uint8Array(B.N);
     const nameGlyph = new Uint16Array(B.N);
-    {
-      const off = document.createElement("canvas");
-      off.width = B.cols;
-      off.height = B.rows;
-      const o = off.getContext("2d", { willReadFrequently: true })!;
+    // One small offscreen canvas, one pixel per cell of the fine grid. The
+    // name is drawn into it at any zoom, so a zoomed letter is a NEW
+    // rasterisation on the same grid, not an enlargement of the old one.
+    const off = document.createElement("canvas");
+    off.width = B.cols;
+    off.height = B.rows;
+    const o = off.getContext("2d", { willReadFrequently: true })!;
+    let nameSize = 100;
+    o.font = `700 ${nameSize}px ${sans}`;
+    const widest = Math.max(...lines.map((l) => o.measureText(l).width));
+    nameSize = Math.floor((nameSize * width * (stacked ? 0.9 : 0.84)) / widest);
+    const leading = nameSize * 0.86;
+    const baseY = height * 0.47 - (leading * (lines.length - 1)) / 2 + nameSize * 0.36;
+    /** Rasterise the name into `out` at `scale` about (fx, fy). */
+    const rasterName = (out: Uint8Array, scale: number, fx: number, fy: number) => {
+      o.setTransform(1, 0, 0, 1, 0, 0);
+      o.clearRect(0, 0, B.cols, B.rows);
       o.setTransform(1 / B.cw, 0, 0, 1 / B.ch, 0, 0);
+      o.translate(fx, fy);
+      o.scale(scale, scale);
+      o.translate(-fx, -fy);
       o.fillStyle = "#fff";
       o.textAlign = "center";
       o.textBaseline = "alphabetic";
-      let size = 100;
-      o.font = `700 ${size}px ${sans}`;
-      const widest = Math.max(...lines.map((l) => o.measureText(l).width));
-      size = Math.floor((size * width * (stacked ? 0.9 : 0.84)) / widest);
-      o.font = `700 ${size}px ${sans}`;
-      const leading = size * 0.86;
-      const baseY = height * 0.47 - (leading * (lines.length - 1)) / 2 + size * 0.36;
+      o.font = `700 ${nameSize}px ${sans}`;
       lines.forEach((l, k) => o.fillText(l, width / 2, baseY + k * leading));
       const px = o.getImageData(0, 0, B.cols, B.rows).data;
-      for (let i = 0; i < B.N; i++) mask[i] = px[i * 4 + 3] > 110 ? 1 : 0;
-      // Engraved in rows: `=` inside a stroke, `-` on its top edge and `_` on
-      // its bottom, so the letters read as cut lines rather than solid blocks.
+      for (let i = 0; i < B.N; i++) out[i] = px[i * 4 + 3] > 110 ? 1 : 0;
+    };
+    /**
+     * Write the letter into the fine grid in one material: `fill` inside a
+     * stroke, the two `edge` glyphs on its top and bottom rows, so the letters
+     * read as cut lines rather than solid blocks.
+     */
+    const engrave = (m: Uint8Array, fill: string, edge: string, tone: number, glyph: Uint16Array, tones: Uint8Array, shimmer = 0, tick = 0) => {
       const cols = B.cols, rows = B.rows;
+      const F = fill.charCodeAt(0), E0 = edge.charCodeAt(0), E1 = edge.charCodeAt(1);
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const i = r * cols + c;
-          if (!mask[i]) continue;
-          const up = r > 0 && mask[i - cols];
-          const dn = r < rows - 1 && mask[i + cols];
-          nameGlyph[i] = (!up ? "-" : !dn ? "_" : "=").charCodeAt(0);
+          if (!m[i]) continue;
+          const up = r > 0 && m[i - cols];
+          const dn = r < rows - 1 && m[i + cols];
+          const lf = c > 0 && m[i - 1];
+          const rt = c < cols - 1 && m[i + 1];
+          let g = !up ? E0 : !dn ? E1 : F;
+          // The outline is never quite still: the machine is re-reading it.
+          if (shimmer > 0 && (!up || !dn || !lf || !rt) && rand01(i, tick) < shimmer) {
+            g = NOISE.charCodeAt(hash(i, tick) % NOISE.length);
+          }
+          glyph[i] = g;
+          tones[i] = tone;
         }
       }
+    };
+    rasterName(mask, 1, width / 2, height / 2);
+    {
+      const scratchTone = new Uint8Array(B.N);
+      engrave(mask, "=", "-_", 3, nameGlyph, scratchTone);
     }
+    const zoomMask = new Uint8Array(B.N);
     // The zoom target: the deepest point inside a stroke, so the camera goes
     // into a letter rather than through a gap and back out to black.
     let focusX = width / 2, focusY = height * 0.47;
@@ -281,16 +377,21 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
     const renderLens = (t: number, reveal: number) => {
       const { cw, ch, cols, rows, glyph, tone, seed } = A;
       const p = pointer.current;
+      const tl = tilt.current;
       let ty: number, tp: number;
       if (p.active) {
         // It turns to look at the visitor: its axis points at the finger.
         ty = Math.max(-0.95, Math.min(0.95, ((p.x - cx) / width) * 2.0));
         tp = Math.max(-0.75, Math.min(0.75, ((p.y - cy) / height) * 1.7));
+      } else if (tl.active) {
+        // Or at where the phone says the visitor is.
+        ty = tl.yaw;
+        tp = tl.pitch;
       } else {
         ty = REST_YAW + 0.38 * Math.sin(t * 0.00029) + 0.12 * Math.sin(t * 0.00083);
         tp = REST_PITCH + 0.16 * Math.sin(t * 0.00021 + 1.1);
       }
-      const k = reducedMotion ? 1 : p.active ? 0.14 : 0.035;
+      const k = reducedMotion ? 1 : p.active ? 0.14 : tl.active ? 0.1 : 0.035;
       gaze.yaw += (ty - gaze.yaw) * k;
       gaze.pitch += (tp - gaze.pitch) * k;
       const spin = reducedMotion ? 0 : t * 0.0009;
@@ -408,7 +509,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
       }
 
       const ts = sinceTap;
-      if (ts < T.hold) {
+      if (ts < T.zoom) {
         // ── DISSOLVE + NAME ───────────────────────────────────────────
         const dis = span(ts, T.dissolve, T.dissolveEnd);
         const nm = easeInOut(span(ts, T.name, T.nameEnd));
@@ -440,23 +541,35 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
         return;
       }
 
-      // The name, resolved.
-      for (let i = 0; i < B.N; i++) {
-        if (mask[i]) { B.glyph[i] = nameGlyph[i]; B.tone[i] = 3; }
-      }
-
-      if (ts < T.zoom) {
-        // ── HOLD ──────────────────────────────────────────────────────
-        B.draw(1 + 0.045 * easeInOut(span(ts, T.hold, T.holdEnd)), focusX, focusY);
+      // ── THE ZOOM ──────────────────────────────────────────────────────
+      if (ts < T.fill) {
+        let k = 0;
+        while (k + 1 < STEPS.length && ts >= STEPS[k + 1].at) k++;
+        const st = STEPS[k];
+        const end = k + 1 < STEPS.length ? STEPS[k + 1].at : T.fill;
+        const u = span(ts, st.at, end);
+        // Each step creeps forward, easing out, until the next cut.
+        const scale = st.scale * (1 + (st.creep - 1) * (1 - Math.pow(1 - u, 2)));
+        rasterName(zoomMask, scale, focusX, focusY);
+        const tick = Math.floor(ts / 60);
+        // The held logo shimmers at its outline; once the camera is moving
+        // the outline holds still and the material does the talking.
+        engrave(zoomMask, st.fill, st.edge, st.tone, B.glyph, B.tone, k === 0 ? 0.12 : 0, tick);
+        B.draw();
         canvas.style.opacity = "1";
         return;
       }
-      if (ts < T.zoomEnd) {
-        // ── ZOOM ──────────────────────────────────────────────────────
-        // Exponential in scale reads as constant speed; raising the time to
-        // a power makes it accelerate, so it reads as falling into the letter.
-        const z = span(ts, T.zoom, T.zoomEnd);
-        B.draw(1.045 * Math.exp(Math.log(140) * Math.pow(z, 2.1)), focusX, focusY);
+      if (ts < T.black) {
+        // The letter is everything now: the whole screen in a fine texture.
+        const tick = Math.floor(ts / 40);
+        for (let i = 0; i < B.N; i++) {
+          if (rand01(i, tick) < 0.55) { B.glyph[i] = 58; /* ":" */ B.tone[i] = 1; }
+        }
+        B.draw();
+        canvas.style.opacity = "1";
+        return;
+      }
+      if (ts < T.fade) {
         canvas.style.opacity = "1";
         return;
       }
@@ -541,7 +654,20 @@ export function Intro({ width, height, cell, video, reducedMotion, onEnter, onDo
         >
           {touch ? "TAP TO BEGIN" : "CLICK TO BEGIN"}
         </button>
-        <span style={S.hint} aria-hidden="true">{touch ? "DRAG TO LOOK" : "MOVE TO LOOK"}</span>
+        {motion === "ask" ? (
+          <button
+            type="button"
+            style={{ ...S.prompt, color: "#8d8d86" }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => { e.stopPropagation(); void allowMotion(); }}
+          >
+            TILT TO LOOK
+          </button>
+        ) : (
+          <span style={S.hint} aria-hidden="true">
+            {motion === "on" ? "TILT TO LOOK" : touch ? "DRAG TO LOOK" : "MOVE TO LOOK"}
+          </span>
+        )}
       </div>
     </div>
   );

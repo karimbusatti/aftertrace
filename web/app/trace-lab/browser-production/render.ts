@@ -56,6 +56,7 @@ export interface RenderRequest {
   scale: number;
   /** The glyph multiplier the field was browsed at. */
   cellScale?: number;
+  maxCells?: number;
   fps: number;
   seconds: number;
   onProgress?: (p: RenderProgress) => void;
@@ -85,6 +86,7 @@ export async function makeVideo(req: RenderRequest): Promise<RenderOutcome> {
       cssHeight: req.cssHeight,
       scale: req.scale,
       cellScale: req.cellScale,
+      maxCells: req.maxCells,
       fps: req.fps,
       seconds: req.seconds,
       alter: req.alter,

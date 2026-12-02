@@ -1,4 +1,5 @@
 import type { Field } from "../field";
+import { frameOf } from "../sources/shared-frame";
 import type { Source, SourceContext } from "../sources/types";
 import { placeFrame } from "../grid";
 
@@ -251,7 +252,9 @@ export class FrameReader implements Source {
       || !this.primed || this.noFrameCallback || this.frameSeq !== this.lastSeq || clockAdvanced;
     if (!fresh) return;
 
-    const { w: sw, h: sh } = sizeOf(src);
+    // Draw from the shared copy of the frame, not the video itself.
+    const img = typeof HTMLVideoElement !== "undefined" && src instanceof HTMLVideoElement ? frameOf(src) : src;
+    const { w: sw, h: sh } = sizeOf(img);
     if (!sw || !sh) return;
 
     const cellAspect = ctx.grid.cellW / ctx.grid.cellH;
@@ -261,7 +264,7 @@ export class FrameReader implements Source {
 
     this.ctx.clearRect(0, 0, cols, rows);
     try {
-      this.ctx.drawImage(src as CanvasImageSource, dx, dy, dw, dh);
+      this.ctx.drawImage(img as CanvasImageSource, dx, dy, dw, dh);
     } catch {
       return;
     }

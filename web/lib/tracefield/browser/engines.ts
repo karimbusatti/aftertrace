@@ -65,7 +65,8 @@ export interface Engine {
 }
 
 /** Framing shared by every engine, so a cut between them is a cut in treatment only. */
-const FRAME = { fit: "cover" as const, zoom: FRAMING.zoom, fy: FRAMING.fy };
+/** Read at setup time, not import time: the framing follows the source. */
+const frame = () => ({ fit: "cover" as const, zoom: FRAMING.zoom, fy: FRAMING.fy });
 /*
  * One framing for all six. The shipped compositions read this clip at zoom
  * 1.5-2.8 and they are right to: at zoom 1 the crowd is small enough that a
@@ -76,7 +77,7 @@ const FRAME = { fit: "cover" as const, zoom: FRAMING.zoom, fy: FRAMING.fy };
  */
 
 function reader(c: Compositor, video: () => HTMLVideoElement | null): FrameReader {
-  const rd = new FrameReader("read", video, FRAME);
+  const rd = new FrameReader("read", video, frame());
   c.add(rd);
   return rd;
 }
@@ -101,7 +102,7 @@ export const SCENE_LAYER: EngineLayer = {
   ramp: MEDIA_RAMP,
   color: "#5e5e58",
   setup(c, video) {
-    c.add(new MediaSource("scene", video, { edgeBoost: 0.4, gamma: 1.25, floor: 0.09, ...FRAME }));
+    c.add(new MediaSource("scene", video, { edgeBoost: 0.4, gamma: 1.25, floor: 0.09, ...frame() }));
     return () => {};
   },
 };
@@ -129,7 +130,7 @@ export const ENGINES: Engine[] = [
           // light street filled every cell and the field was a wall; with the
           // old high floor and little edge weight it fell apart into fragments.
           c.add(new MediaSource("m", video, {
-            edgeBoost: 0.62, gamma: 1.5, floor: 0.22, ...FRAME,
+            edgeBoost: 0.62, gamma: 1.5, floor: 0.22, ...frame(),
           }));
           return (v) => { c.historyMs = v; };
         },

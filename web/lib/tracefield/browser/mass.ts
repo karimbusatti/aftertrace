@@ -75,6 +75,7 @@ export class MassSource implements Source {
   /** Erosion depth per cell: 0 outside, 1 at the rind, higher further in. */
   private depthMap = new Int16Array(0);
   private a = new Uint8Array(0);
+  private holdById = new Map<number, number>();
   private b = new Uint8Array(0);
   private n = 0;
   private lastTick = -1;
@@ -158,14 +159,28 @@ export class MassSource implements Source {
     const cols = field.cols;
     const smallArea = field.size * this.o.solidBelow;
 
-    const hold = new Map<number, number>();
+    const hold = this.holdById;
+    hold.clear();
     for (const t of tracks) hold.set(t.id, t.hold);
+
+    // Everything that depends only on WHICH body a cell belongs to, looked up
+    // once per run of cells rather than once per cell. A body is hundreds of
+    // cells and nearly always contiguous along a row, so the three map lookups
+    // per cell this replaces were most of this layer's cost.
+    let curOid = -2, curA: { x: number; y: number } | undefined;
+    let curSmall = false, curConfidence = 0;
 
     for (let i = 0; i < owner.length; i++) {
       const oid = owner[i];
       if (oid < 0) continue;
       const d = this.depthMap[i];
       if (d <= 0) continue;
+      if (oid !== curOid) {
+        curOid = oid;
+        curA = centroids.get(oid);
+        curSmall = (areas.get(oid) ?? 0) < smallArea;
+        curConfidence = birth + (1 - birth) * (hold.get(oid) ?? 0);
+      }
 
       const c = i % cols;
       const r = (i / cols) | 0;
@@ -173,11 +188,11 @@ export class MassSource implements Source {
       // --- the tear ------------------------------------------------------
       const rival = contest[i];
       if (rival >= 0 && rival !== oid) {
-        const A = centroids.get(oid);
+        const A = curA;
         const B = centroids.get(rival);
         if (A && B) {
-          const da = Math.hypot(c - A.x, r - A.y);
-          const db = Math.hypot(c - B.x, r - B.y);
+          const da = Math.sqrt((c - A.x) * (c - A.x) + (r - A.y) * (r - A.y));
+          const db = Math.sqrt((c - B.x) * (c - B.x) + (r - B.y) * (r - B.y));
           // The tear widens as the two centroids converge. That is not a
           // stylistic ramp: the closer two claimed centres are, the less basis
           // the machine has for assigning any cell to either of them, so the
@@ -191,12 +206,10 @@ export class MassSource implements Source {
       }
 
       // A mass too small to have an inside is drawn as all inside.
-      const small = (areas.get(oid) ?? 0) < smallArea;
-      const isCore = small ? true : d > depth;
+      const isCore = curSmall ? true : d > depth;
       if (layer === "core" ? !isCore : isCore) continue;
 
-      const h = hold.get(oid) ?? 0;
-      const confidence = birth + (1 - birth) * h;
+      const confidence = curConfidence;
 
       let v: number;
       if (layer === "core") {

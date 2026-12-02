@@ -1,4 +1,5 @@
 import type { Field } from "../field";
+import { frameOf } from "./shared-frame";
 import type { Source, SourceContext } from "./types";
 import { placeFrame } from "../grid";
 
@@ -192,7 +193,9 @@ export class MediaSource implements Source {
       || !this.analysed || this.noFrameCallback || this.frameSeq !== this.lastSeq;
 
     if (fresh) {
-    const { w: sw, h: sh } = sourceSize(src);
+    // Draw from the shared copy of the frame, not the video itself.
+    const img = typeof HTMLVideoElement !== "undefined" && src instanceof HTMLVideoElement ? frameOf(src) : src;
+    const { w: sw, h: sh } = sourceSize(img);
     if (!sw || !sh) return;
 
     // Aspect-correct placement. The grid cell is ~1:1.9, so the drawing
@@ -209,7 +212,7 @@ export class MediaSource implements Source {
 
     this.ctx.clearRect(0, 0, cols, rows);
     try {
-      this.ctx.drawImage(src as CanvasImageSource, dx, dy, dw, dh);
+      this.ctx.drawImage(img as CanvasImageSource, dx, dy, dw, dh);
     } catch {
       return; // frame not decodable this tick
     }

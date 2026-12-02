@@ -47,6 +47,10 @@ interface Props {
    * phone does, drawn larger.
    */
   cellScale?: number;
+  /** Cell budget per layer; see `maxCellsFor`. Must match the exporter's. */
+  maxCells?: number;
+  /** How the glyphs reach the screen. Both are pixel-identical. */
+  renderer?: "row" | "canvas";
   /**
    * Keep stepping while the document is hidden. Only automated review needs
    * this; for a visitor it is a battery drain on a page nobody can see.
@@ -59,19 +63,38 @@ export function cellSize(cell: number, scale: number): number {
   return Math.round(cell * scale * 2) / 2;
 }
 
+const PHONE_AREA = 430 * 932;
+const PHONE_CELLS = 14000;
+
 /**
  * How much larger to draw the glyphs on this screen.
  *
- * Anchored to the largest phone in the test matrix, so every phone draws at
- * the authored grain and only bigger screens scale up.
+ * Every phone draws at the authored grain. A bigger screen gets a little
+ * larger type — enough that a glyph is still legible at desk distance — but
+ * spends most of its extra area on MORE cells, not bigger ones: scaling the
+ * glyphs all the way turned a monitor into a field of fat blocks with less
+ * detail than the phone had.
  */
 export function cellScaleFor(w: number, h: number): number {
-  const s = Math.sqrt((w * h) / (430 * 932));
-  return Math.min(2.4, Math.max(1, s));
+  const s = Math.sqrt((w * h) / PHONE_AREA);
+  return Math.min(1.45, Math.max(1, 1 + (s - 1) * 0.3));
+}
+
+/**
+ * The cell budget for this screen at that scale.
+ *
+ * The grid TRUNCATES rows past its budget rather than coarsening, so the
+ * budget has to cover the screen. A desktop processor can afford it; the cap
+ * keeps a 5K display from asking for a quarter of a million cells.
+ */
+export function maxCellsFor(w: number, h: number): number {
+  const sc = cellScaleFor(w, h);
+  const want = (PHONE_CELLS * (w * h)) / PHONE_AREA / (sc * sc);
+  return Math.round(Math.min(40000, Math.max(PHONE_CELLS, want * 1.15)));
 }
 
 export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStack(
-  { layers, video, alter, residueMs = 620, cellScale = 1, runHidden = false },
+  { layers, video, alter, residueMs = 620, cellScale = 1, maxCells = PHONE_CELLS, renderer = "row", runHidden = false },
   ref
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -120,13 +143,14 @@ export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStac
           fontSize: cell,
           lineHeight: Math.max(5, Math.round(cell * 1.22)),
           letterSpacing: 0,
-          maxCells: 14000,
+          maxCells,
         },
         ramp: layer.ramp,
         gamma: layer.gamma ?? 1,
         historyMs: layer.historyMs ?? 0,
         historyDiffusion: layer.historyDiffusion ?? 0,
         historyFloor: layer.historyFloor ?? 0,
+        renderer,
       });
       applies.push(layer.setup(comp, video));
       comps.push(comp);
