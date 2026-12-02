@@ -313,6 +313,9 @@ PRESETS: dict[str, dict[str, Any]] = {
         
         "darken_factor": 1.0,
         "thick_edges": False,
+        # How faint an edge has to be before it still counts. The visitor moves
+        # this one; see ALTER_KEY.
+        "edge_sensitivity": 1.0,
         
         "text_mode": "contour_trace",
     },
@@ -1463,6 +1466,39 @@ PRESETS: dict[str, dict[str, Any]] = {
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
+
+# =============================================================================
+# ALTER
+# =============================================================================
+#
+# Every public effect gives the visitor exactly ONE number to move. For the
+# character fields that number lives in the browser; for the effects rendered
+# here it lives in a preset key, and this is the table that says which one.
+#
+# The browser sends an abstract multiplier around 1.0 — it does not know what
+# `cells` or `ghost_frames` are, and should not. The name the visitor reads
+# ("fracture", "delay", "edge depth") is authored in the effect registry, next
+# to the perception it belongs to.
+#
+# (key, floor, ceiling, type)
+ALTER_KEY: dict[str, tuple[str, float, float, type]] = {
+    "contour_trace": ("edge_sensitivity", 0.3, 3.0, float),
+    "crystallize": ("cells", 120, 1800, int),
+    "chromatic_ghost": ("ghost_frames", 3, 34, int),
+}
+
+
+def apply_alter(preset: dict[str, Any], preset_name: str, alter: float) -> dict[str, Any]:
+    """Scale the one authored quantity. Nothing else about the preset moves."""
+    spec = ALTER_KEY.get(preset_name)
+    if spec is None or alter == 1.0:
+        return preset
+    key, lo, hi, cast = spec
+    base = float(preset.get(key, 1.0))
+    out = dict(preset)
+    out[key] = cast(max(lo, min(hi, base * float(alter))))
+    return out
+
 
 def get_preset(name: str, strict: bool = False) -> dict[str, Any]:
     """

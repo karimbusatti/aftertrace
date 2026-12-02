@@ -1663,9 +1663,12 @@ def draw_contour_trace(
     # Apply bilateral filter to reduce noise while keeping edges
     filtered = cv2.bilateralFilter(gray, 9, 75, 75)
 
-    # Multi-scale edge detection for cleaner lines
-    edges1 = cv2.Canny(filtered, 20, 60)
-    edges2 = cv2.Canny(filtered, 40, 120)
+    # Multi-scale edge detection for cleaner lines. The thresholds move with
+    # the one quantity the visitor controls: raising sensitivity lowers the bar
+    # an edge has to clear, so fainter structure survives.
+    sens = max(0.3, min(3.0, float(preset.get("edge_sensitivity", 1.0))))
+    edges1 = cv2.Canny(filtered, int(20 / sens), int(60 / sens))
+    edges2 = cv2.Canny(filtered, int(40 / sens), int(120 / sens))
 
     # Combine edges
     edges = cv2.bitwise_or(edges1, edges2)

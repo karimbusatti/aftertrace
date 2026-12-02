@@ -8,7 +8,7 @@ import uuid
 import tempfile
 from pathlib import Path
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from typing import Optional
 import cv2
 
@@ -138,6 +138,11 @@ async def process_video_endpoint(
     # Browsing proxies. Both optional; omitting them renders exactly as before.
     max_edge: Optional[int] = Form(default=None),
     max_seconds: Optional[float] = Form(default=None),
+    crop_aspect: Optional[float] = Form(default=None),
+    crop_zoom: float = Form(default=1.0),
+    crop_fy: float = Form(default=0.5),
+    out_edge: Optional[int] = Form(default=None),
+    alter: float = Form(default=1.0),
     # Legacy composition support
     composition: Optional[str] = Form(default=None),
 ):
@@ -153,6 +158,10 @@ async def process_video_endpoint(
         segment_duration_s: Duration of each effect segment in sequence mode
         max_edge: Cap the output's longest edge. For browsing proxies only.
         max_seconds: Render only this much of the clip. For browsing proxies only.
+        crop_aspect / crop_zoom / crop_fy: the framing the visitor chose. The
+            browser shows every engine through one crop; passing it here is what
+            keeps a server render from coming back framed differently from the
+            preview it was chosen from.
         composition: Legacy JSON string of effect sequence (deprecated)
     
     Returns:
@@ -266,6 +275,11 @@ async def process_video_endpoint(
                     progress_cb=on_progress,
                     max_edge=max_edge,
                     max_seconds=max_seconds,
+                    crop_aspect=crop_aspect,
+                    crop_zoom=crop_zoom,
+                    crop_fy=crop_fy,
+                    out_edge=out_edge,
+                    alter=alter,
                 )
             except Exception as exc:
                 input_path.unlink(missing_ok=True)
@@ -324,6 +338,85 @@ async def process_video_endpoint(
             status_code=500,
             detail="processing failed. try a different clip or a shorter one.",
         ) from e
+
+
+@router.post("/still")
+async def render_still(
+    file: UploadFile = File(...),
+    preset: str = Form(...),
+    warmup_frames: int = Form(default=10),
+    max_edge: int = Form(default=480),
+    crop_aspect: Optional[float] = Form(default=None),
+    crop_zoom: float = Form(default=1.0),
+    crop_fy: float = Form(default=0.5),
+    out_edge: Optional[int] = Form(default=None),
+    alter: float = Form(default=1.0),
+):
+    """
+    One frame of an effect, rendered synchronously and returned as a JPEG.
+
+    A server effect has no browser renderer, so between the moment a visitor
+    focuses it and the moment its moving proxy arrives there is nothing to show
+    but their untreated footage — which reads as the effect having done
+    nothing. This is the fastest truthful thing that can go in that gap: not a
+    spinner or a skeleton, but the actual effect, actually applied to their
+    actual clip, for one frame.
+
+    It runs THE SAME pipeline as every other render. There is no second visual
+    implementation to keep in agreement, and no risk of a preview that flatters
+    or misrepresents what MAKE VIDEO will produce.
+
+    `warmup_frames` exists because several effects are temporal: crystallize
+    tracks corners between frames, chromatic_ghost delays channels against each
+    other, contour_trace blends edges over time. Handing back frame zero would
+    show each of them in a state the visitor will never see again. Ten frames
+    is under a fifth of a second of footage and is enough for them to settle.
+
+    Synchronous on purpose. A job id, a poll and a second request would cost
+    more round trips than the render itself.
+    """
+    if preset not in PRESETS:
+        raise HTTPException(status_code=404, detail=f"unknown preset: {preset}")
+
+    job_id = uuid.uuid4().hex[:8]
+    input_path = TEMP_DIR / f"{job_id}_still_input{Path(file.filename or '').suffix or '.mp4'}"
+    output_path = TEMP_DIR / f"{job_id}_still.mp4"
+
+    try:
+        await save_upload_capped(file, input_path, MAX_UPLOAD_BYTES)
+        frames = max(1, min(48, warmup_frames))
+        process_video(
+            input_path=str(input_path),
+            output_path=str(output_path),
+            preset=preset,
+            return_metadata=False,
+            max_edge=max_edge,
+            max_seconds=frames / 24.0,
+            crop_aspect=crop_aspect,
+            crop_zoom=crop_zoom,
+            crop_fy=crop_fy,
+            out_edge=out_edge,
+            alter=alter,
+        )
+        cap = cv2.VideoCapture(str(output_path))
+        last = None
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            last = frame
+        cap.release()
+        if last is None:
+            raise HTTPException(status_code=500, detail="the frame could not be rendered")
+        ok, buf = cv2.imencode(".jpg", last, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        if not ok:
+            raise HTTPException(status_code=500, detail="the frame could not be encoded")
+        return Response(content=buf.tobytes(), media_type="image/jpeg")
+    finally:
+        input_path.unlink(missing_ok=True)
+        output_path.unlink(missing_ok=True)
+        for stray in TEMP_DIR.glob(f"{job_id}_still*"):
+            stray.unlink(missing_ok=True)
 
 
 @router.get("/download/{job_id}/original")

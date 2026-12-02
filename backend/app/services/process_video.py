@@ -42,7 +42,7 @@ import numpy as np
 from typing import Any, Callable
 
 from .types import ProcessingMetadata, CompositionSegment
-from .presets import get_preset, validate_preset
+from .presets import apply_alter, get_preset, validate_preset
 from .audio import extract_audio, analyze_audio, get_spawn_frames, get_amplitude_envelope
 from .tracking import PointTracker
 from .analysis import SourceAnalyzer
@@ -229,6 +229,11 @@ def process_video(
     progress_cb: "Callable[..., None] | None" = None,
     max_edge: int | None = None,
     max_seconds: float | None = None,
+    crop_aspect: float | None = None,
+    crop_zoom: float = 1.0,
+    crop_fy: float = 0.5,
+    out_edge: int | None = None,
+    alter: float = 1.0,
 ) -> ProcessingMetadata:
     """
     Process a video with Aftertrace visual effects.
@@ -345,21 +350,76 @@ def process_video(
                 frame_limit = capped
                 total_frames = capped
 
-        # Determine processing/output resolution: downscale so the longest edge is
-        # at most the ceiling. Dimensions are forced even for H.264 (yuv420p).
-        edge_ceiling = MAX_OUTPUT_EDGE if max_edge is None else max(64, min(MAX_OUTPUT_EDGE, max_edge))
-        longest_edge = max(in_width, in_height)
-        if longest_edge > edge_ceiling:
-            scale = edge_ceiling / longest_edge
-            width = int(round(in_width * scale))
-            height = int(round(in_height * scale))
+        # ------------------------------------------------------------------
+        # FRAMING.
+        #
+        # The browser shows every engine through one crop: the clip covers a
+        # tall box and is then zoomed about a focus point just above centre,
+        # because at 1:1 a pedestrian is a few cells across and the character
+        # fields collapse into texture. A server render that ignored that crop
+        # would hand back a differently framed picture than the one the visitor
+        # chose, so the same rectangle is computed here and every frame is cut
+        # to it before the effect ever sees it.
+        #
+        # `crop_aspect` is the box's width/height. Absent, nothing is cropped
+        # and the render is the whole frame, as it always was.
+        # ------------------------------------------------------------------
+        crop_rect: tuple[int, int, int, int] | None = None
+        src_w, src_h = in_width, in_height
+        if crop_aspect is not None and crop_aspect > 0 and in_width > 0 and in_height > 0:
+            zoom = max(1.0, float(crop_zoom))
+            fy = min(1.0, max(0.0, float(crop_fy)))
+            # `cover`: the largest rectangle of the box's aspect that fits.
+            if in_width / in_height > crop_aspect:
+                rh = float(in_height)
+                rw = rh * crop_aspect
+                rx, ry = (in_width - rw) * 0.5, 0.0
+            else:
+                rw = float(in_width)
+                rh = rw / crop_aspect
+                rx, ry = 0.0, (in_height - rh) * fy
+            # Then the zoom, about the centre of that rectangle.
+            cx, cy = rx + rw * 0.5, ry + rh * 0.5
+            rw, rh = rw / zoom, rh / zoom
+            rx, ry = cx - rw * 0.5, cy - rh * 0.5
+            x0 = max(0, min(in_width - 2, int(round(rx))))
+            y0 = max(0, min(in_height - 2, int(round(ry))))
+            cw = max(2, min(in_width - x0, int(round(rw))))
+            ch = max(2, min(in_height - y0, int(round(rh))))
+            crop_rect = (x0, y0, cw, ch)
+            src_w, src_h = cw, ch
+
+        # ------------------------------------------------------------------
+        # OUTPUT RESOLUTION.
+        #
+        # `max_edge` is a ceiling and only ever shrinks. `out_edge` is a TARGET
+        # and is allowed to enlarge, which cropping makes necessary: a 1.45
+        # zoom into a 540-square clip leaves a rectangle 172 pixels wide, and
+        # every one of these effects has features measured in pixels — a
+        # contour width, a glyph tile — so rendering at 172 and displaying at
+        # 390 would not be the same effect softened, it would be a different
+        # grain. The browser asks for the size it will actually show, and the
+        # preview and the finished file are then the same picture.
+        # ------------------------------------------------------------------
+        longest_edge = max(src_w, src_h)
+        if out_edge is not None and longest_edge > 0:
+            target = max(64, min(MAX_OUTPUT_EDGE, int(out_edge)))
+            scale = target / longest_edge
+            width = int(round(src_w * scale))
+            height = int(round(src_h * scale))
         else:
-            width, height = in_width, in_height
+            edge_ceiling = MAX_OUTPUT_EDGE if max_edge is None else max(64, min(MAX_OUTPUT_EDGE, max_edge))
+            if longest_edge > edge_ceiling:
+                scale = edge_ceiling / longest_edge
+                width = int(round(src_w * scale))
+                height = int(round(src_h * scale))
+            else:
+                width, height = src_w, src_h
         width -= width % 2
         height -= height % 2
         width = max(2, width)
         height = max(2, height)
-        needs_resize = (width, height) != (in_width, in_height)
+        needs_resize = (width, height) != (src_w, src_h)
 
         metadata.duration_seconds = total_frames / fps if fps > 0 else 0
     
@@ -461,7 +521,9 @@ def process_video(
             print(f"[process] === SINGLE MODE ===")
         
             if isinstance(preset, str):
-                preset_config = validate_preset(get_preset(preset))
+                # The one authored quantity, before validation so the result is
+                # checked like any other preset.
+                preset_config = validate_preset(apply_alter(get_preset(preset), preset, alter))
                 preset_name = preset
             else:
                 preset_config = validate_preset(preset)
@@ -603,9 +665,18 @@ def process_video(
             if not ret:
                 break
 
-            # Downscale to processing/output resolution if the input was larger.
+            # Cut to the framing the visitor was actually looking at, before
+            # anything measures or draws.
+            if crop_rect is not None:
+                x0, y0, cw, ch = crop_rect
+                frame = frame[y0:y0 + ch, x0:x0 + cw]
+
+            # Resize to the output resolution. INTER_AREA is right for
+            # shrinking and blurs badly when enlarging, so the direction picks
+            # the filter.
             if needs_resize:
-                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+                interp = cv2.INTER_AREA if width < src_w else cv2.INTER_CUBIC
+                frame = cv2.resize(frame, (width, height), interpolation=interp)
 
             # Convert to grayscale for tracking
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
