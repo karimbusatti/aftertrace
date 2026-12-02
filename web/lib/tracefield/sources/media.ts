@@ -187,8 +187,9 @@ export class MediaSource implements Source {
     if (!this.ensure(cols, rows) || !this.ctx) return;
 
     this.track(src);
-    const fresh =
-      !this.analysed || this.noFrameCallback || this.frameSeq !== this.lastSeq;
+    // When the caller drives the frames it knows; otherwise infer.
+    const fresh = ctx.fresh === true
+      || !this.analysed || this.noFrameCallback || this.frameSeq !== this.lastSeq;
 
     if (fresh) {
     const { w: sw, h: sh } = sourceSize(src);

@@ -1,4 +1,4 @@
-import { ENGINES, ECHO_VARIANTS } from "../tracefield/browser/engines";
+import { ENGINES, ECHO_VARIANTS, SCENE_LAYER } from "../tracefield/browser/engines";
 import type { EffectDefinition, EngineLayer } from "./types";
 
 /**
@@ -8,11 +8,10 @@ import type { EffectDefinition, EngineLayer } from "./types";
  * effect array and no component names an effect id. Curating the public set is
  * a change to `visibility` and `order` in this file and nowhere else.
  *
- * The set below is provisional. It exists to prove the architecture across
- * three different rendering technologies at once, not to be the final
- * selection — five trace-field perceptions, two OpenCV treatments and one
- * deliberately extreme legacy one, ordered so that the rail alternates engines
- * and therefore alternates transition behaviour.
+ * The public set is the seven character-field perceptions and nothing else:
+ * black and white, all rendered by the same engine, so every move between them
+ * can leave residue. The OpenCV treatments that used to alternate with them
+ * are in the lab, intact.
  */
 
 /** The trace-field engines, keyed by their id in `browser/engines.ts`. */
@@ -22,6 +21,11 @@ function layers(id: string): EngineLayer[] {
   const e = TF[id];
   if (!e) throw new Error(`registry: no trace-field engine "${id}"`);
   return e.layers;
+}
+
+/** The perception over the scene it was read from. See `SCENE_LAYER`. */
+function overScene(ls: EngineLayer[]): EngineLayer[] {
+  return [SCENE_LAYER, ...ls];
 }
 
 /** A trace field remembers, so it can leave residue. Everything else cuts. */
@@ -85,8 +89,8 @@ export const EFFECTS: EffectDefinition[] = [
     line: "only the edges it could find.",
     family: "EDGE",
     engine: "server",
-    visibility: "public",
-    order: 2,
+    visibility: "lab",
+    order: 0,
     preview: { kind: "server", live: false, presetId: "contour_trace" },
     export: { kind: "server", presetId: "contour_trace" },
     alter: {
@@ -94,7 +98,7 @@ export const EFFECTS: EffectDefinition[] = [
       format: (v) => `${v.toFixed(2)}x`,
     },
     transition: CUT_ONLY,
-    note: "No browser renderer, so it cannot preview the visitor's own clip live.",
+    note: "Moved to the lab when the public set became the seven character-field perceptions. Renders through the server pipeline; nothing about it was removed.",
   },
   {
     id: "flow",
@@ -104,7 +108,7 @@ export const EFFECTS: EffectDefinition[] = [
     engine: "tracefield",
     visibility: "public",
     order: 3,
-    preview: { kind: "tracefield", live: true, layers: layers("flow") },
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("flow")) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "motion sensitivity", min: 0.05, max: 0.34, step: 0.01, value: 0.14,
@@ -119,8 +123,8 @@ export const EFFECTS: EffectDefinition[] = [
     line: "the image broken onto tracked points.",
     family: "MESH",
     engine: "server",
-    visibility: "public",
-    order: 4,
+    visibility: "lab",
+    order: 0,
     preview: { kind: "server", live: false, presetId: "crystallize" },
     export: { kind: "server", presetId: "crystallize" },
     alter: {
@@ -128,7 +132,7 @@ export const EFFECTS: EffectDefinition[] = [
       format: (v) => `${v.toFixed(2)}x`,
     },
     transition: CUT_ONLY,
-    note: "No browser renderer, so it cannot preview the visitor's own clip live.",
+    note: "Moved to the lab when the public set became the seven character-field perceptions. Renders through the server pipeline; nothing about it was removed.",
   },
   {
     id: "blob",
@@ -137,8 +141,8 @@ export const EFFECTS: EffectDefinition[] = [
     family: "BLOB",
     engine: "tracefield",
     visibility: "public",
-    order: 5,
-    preview: { kind: "tracefield", live: true, layers: layers("blob") },
+    order: 2,
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("blob")) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "grouping", min: 0.11, max: 0.34, step: 0.01, value: 0.2,
@@ -153,8 +157,8 @@ export const EFFECTS: EffectDefinition[] = [
     line: "each colour arrives from a different moment.",
     family: "TEMPORAL",
     engine: "server",
-    visibility: "public",
-    order: 6,
+    visibility: "lab",
+    order: 0,
     preview: { kind: "server", live: false, presetId: "chromatic_ghost" },
     export: { kind: "server", presetId: "chromatic_ghost" },
     alter: {
@@ -171,8 +175,8 @@ export const EFFECTS: EffectDefinition[] = [
     family: "DIFFERENCE",
     engine: "tracefield",
     visibility: "public",
-    order: 7,
-    preview: { kind: "tracefield", live: true, layers: layers("strata") },
+    order: 4,
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("strata")) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "temporal depth", min: 0.4, max: 3, step: 0.05, value: 1,
@@ -188,8 +192,8 @@ export const EFFECTS: EffectDefinition[] = [
     family: "IDENTITY",
     engine: "tracefield",
     visibility: "public",
-    order: 8,
-    preview: { kind: "tracefield", live: true, layers: layers("identity") },
+    order: 6,
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("identity")) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "track duration", min: 2, max: 26, step: 1, value: 8,
@@ -206,9 +210,9 @@ export const EFFECTS: EffectDefinition[] = [
     line: "four moments, remembered differently.",
     family: "ECHO",
     engine: "tracefield",
-    visibility: "lab",
-    order: 0,
-    preview: { kind: "tracefield", live: true, layers: ECHO_VARIANTS.a },
+    visibility: "public",
+    order: 7,
+    preview: { kind: "tracefield", live: true, layers: overScene(ECHO_VARIANTS.a) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "memory depth", min: 0.35, max: 2.6, step: 0.05, value: 1,
@@ -216,7 +220,7 @@ export const EFFECTS: EffectDefinition[] = [
     },
     transition: TRACEFIELD_TRANSITION,
     inspect: { reading: "memory" },
-    note: "Exceptional on a continuous single-subject shot, incoherent on cut-heavy footage. Held out of the public set for that reason.",
+    note: "Exceptional on a continuous single-subject shot, weaker on cut-heavy footage. Public by request; the caveat stands.",
   },
   {
     id: "feature",
@@ -224,13 +228,16 @@ export const EFFECTS: EffectDefinition[] = [
     line: "what it could hold on to.",
     family: "FEATURE",
     engine: "tracefield",
-    visibility: "lab",
-    order: 0,
-    preview: { kind: "none", live: false },
-    export: { kind: "none", reason: "Export path is sparse and faint at fine grain; needs its corner threshold re-derived by measurement." },
+    visibility: "public",
+    order: 5,
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("feature")) },
+    export: { kind: "tracefield-canvas" },
+    alter: {
+      label: "attention", min: 80, max: 420, step: 10, value: 300,
+      format: (v) => `${Math.round(v)} points`,
+    },
     transition: TRACEFIELD_TRANSITION,
     inspect: { reading: "persistence" },
-    note: "Lab only by decision. Its drawn quantity is a direct measurement, which makes it the strongest candidate to promote later.",
   },
 
   // ── archived ──────────────────────────────────────────────────────────

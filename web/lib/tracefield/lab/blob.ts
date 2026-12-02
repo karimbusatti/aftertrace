@@ -177,8 +177,36 @@ export class BlobTracker {
   private stack = new Int32Array(0);
   private mask = new Uint8Array(0);
   private hist = new Int32Array(64);
-  private compId = new Int32Array(64);
-  private compLoser = new Int32Array(64);
+  private compId = new Int32Array(0);
+  private compLoser = new Int32Array(0);
+
+  /*
+   * Per-component and per-pair working storage, allocated with the grid.
+   *
+   * The first version described each component as an object, copied them
+   * through map/filter, scored track-component pairs as more objects and kept
+   * its bookkeeping in two Sets and two Maps — all rebuilt every decoded
+   * frame. A noisy mask can produce hundreds of speckle components, and BLOB
+   * runs two trackers, so the garbage was enough to put 70-170ms collector
+   * pauses into one frame in ten. On a phone that is the effect stuttering
+   * every second. The data is identical; it now lives in flat arrays.
+   */
+  private cCells = new Int32Array(0);
+  private cSx = new Int32Array(0);
+  private cSy = new Int32Array(0);
+  private cX0 = new Int32Array(0);
+  private cY0 = new Int32Array(0);
+  private cX1 = new Int32Array(0);
+  private cY1 = new Int32Array(0);
+  /** Component -> index of the track matched to it this frame, or -1. */
+  private compTrack = new Int32Array(0);
+  private detComp = new Int32Array(0);
+  private pairS = new Float32Array(0);
+  private pairT = new Int32Array(0);
+  private pairD = new Int32Array(0);
+  private pairOrder = new Int32Array(0);
+  private usedT = new Uint8Array(0);
+  private usedD = new Uint8Array(0);
   private o: Required<BlobTrackerOptions>;
   private nextId = 1;
   private n = 0;
@@ -215,9 +243,35 @@ export class BlobTracker {
     this.label = new Int32Array(n);
     this.stack = new Int32Array(n);
     this.mask = new Uint8Array(n);
+    // A component is at least one cell, so there can never be more than n.
+    this.cCells = new Int32Array(n);
+    this.cSx = new Int32Array(n);
+    this.cSy = new Int32Array(n);
+    this.cX0 = new Int32Array(n);
+    this.cY0 = new Int32Array(n);
+    this.cX1 = new Int32Array(n);
+    this.cY1 = new Int32Array(n);
+    this.compId = new Int32Array(n);
+    this.compLoser = new Int32Array(n);
+    this.compTrack = new Int32Array(n);
+    this.detComp = new Int32Array(n);
     this.n = n;
     this.primed = false;
     this.tracks.length = 0;
+  }
+
+  /** Room for `pairs` scored pairs and the flags for this frame's tracks and detections. */
+  private ensureMatch(tracks: number, dets: number): void {
+    const pairs = tracks * dets;
+    if (this.pairS.length < pairs) {
+      const cap = Math.max(256, pairs * 2);
+      this.pairS = new Float32Array(cap);
+      this.pairT = new Int32Array(cap);
+      this.pairD = new Int32Array(cap);
+      this.pairOrder = new Int32Array(cap);
+    }
+    if (this.usedT.length < tracks) this.usedT = new Uint8Array(Math.max(64, tracks * 2));
+    if (this.usedD.length < dets) this.usedD = new Uint8Array(Math.max(64, dets * 2));
   }
 
   /**
@@ -329,13 +383,14 @@ export class BlobTracker {
 
     // --- connected components (4-connected flood fill) ---------------------
     label.fill(-1);
-    const comps: { cells: number; sx: number; sy: number; x0: number; y0: number; x1: number; y1: number; head: number }[] = [];
+    const { cCells, cSx, cSy, cX0, cY0, cX1, cY1 } = this;
+    let nComps = 0;
     const minCells = Math.max(6, Math.round(size * minArea));
     const maxCells = Math.round(Math.max(1, insideCount) * maxArea);
 
     for (let seed = 0; seed < mask.length; seed++) {
       if (mask[seed] !== 1 || label[seed] !== -1) continue;
-      const id = comps.length;
+      const id = nComps++;
       let sp = 0;
       stack[sp++] = seed;
       label[seed] = id;
@@ -352,75 +407,87 @@ export class BlobTracker {
         if (i >= cols && mask[i - cols] === 1 && label[i - cols] === -1) { label[i - cols] = id; stack[sp++] = i - cols; }
         if (i + cols < mask.length && mask[i + cols] === 1 && label[i + cols] === -1) { label[i + cols] = id; stack[sp++] = i + cols; }
       }
-      comps.push({ cells, sx, sy, x0: bx0, y0: by0, x1: bx1, y1: by1, head: seed });
       // Too small is speckle; too large is the frame of reference moving.
       // Neither is a body, and admitting either is how a tracker starts lying.
-      if (cells < minCells || cells > maxCells) comps[id].cells = -cells;
+      cCells[id] = cells < minCells || cells > maxCells ? -cells : cells;
+      cSx[id] = sx; cSy[id] = sy;
+      cX0[id] = bx0; cY0[id] = by0; cX1[id] = bx1; cY1[id] = by1;
     }
 
     this.debug.raw = raw;
-    this.debug.comps = comps.length;
+    this.debug.comps = nComps;
     this.debug.devAmbient = devAmbient;
     this.debug.motAmbient = motAmbient;
     this.debug.maxCells = maxCells;
     this.debug.insideCount = insideCount;
 
-    // --- match components to tracks by IoU, greedy best-first --------------
-    const dets = comps
-      .map((c, i) => ({ i, c }))
-      .filter((d) => d.c.cells >= minCells);
-    this.debug.kept = dets.length;
+    // The components that are bodies.
+    const detComp = this.detComp;
+    let nDets = 0;
+    for (let k = 0; k < nComps; k++) if (cCells[k] >= minCells) detComp[nDets++] = k;
+    this.debug.kept = nDets;
 
-    const pairs: { s: number; ti: number; di: number }[] = [];
-    for (let ti = 0; ti < this.tracks.length; ti++) {
+    // --- match components to tracks by IoU, greedy best-first --------------
+    const nT = this.tracks.length;
+    this.ensureMatch(nT, nDets);
+    const { pairS, pairT, pairD, pairOrder, usedT, usedD, compId, compLoser, compTrack } = this;
+    let nP = 0;
+    for (let ti = 0; ti < nT; ti++) {
       const tb = this.tracks[ti].box;
-      for (let di = 0; di < dets.length; di++) {
-        const d = dets[di].c;
+      for (let di = 0; di < nDets; di++) {
+        const k = detComp[di];
         const s = iouRaw(tb[0], tb[1], tb[2], tb[3],
-                         d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1);
-        if (s > 0.1) pairs.push({ s, ti, di });
+                         cX0[k], cY0[k], cX1[k] - cX0[k] + 1, cY1[k] - cY0[k] + 1);
+        if (s > 0.1) { pairS[nP] = s; pairT[nP] = ti; pairD[nP] = di; pairOrder[nP] = nP; nP++; }
       }
     }
-    pairs.sort((a, b) => b.s - a.s);
+    pairOrder.subarray(0, nP).sort((a, b) => pairS[b] - pairS[a]);
 
-    const usedT = new Set<number>();
-    const usedD = new Set<number>();
-    const compToTrack = new Map<number, number>();
-    const compToLoser = new Map<number, number>();
+    usedT.fill(0, 0, nT);
+    usedD.fill(0, 0, nDets);
+    compId.fill(-1, 0, nComps);
+    compLoser.fill(-1, 0, nComps);
+    compTrack.fill(-1, 0, nComps);
     for (const t of this.tracks) { t.merged = false; if (t.sinceSplit < 999) t.sinceSplit++; }
 
-    for (const p of pairs) {
-      if (usedT.has(p.ti)) continue;
-      if (usedD.has(p.di)) {
+    for (let q = 0; q < nP; q++) {
+      const p = pairOrder[q];
+      const ti = pairT[p], di = pairD[p], k = detComp[di];
+      if (usedT[ti]) continue;
+      if (usedD[di]) {
         // Two tracks claiming one component: the machine has lost the ability
         // to tell them apart. The weaker one is absorbed, and says so.
-        const winner = this.tracks[compToTrack.get(dets[p.di].i)!];
-        if (winner) winner.merged = true;
+        const wi = compTrack[k];
+        if (wi >= 0) this.tracks[wi].merged = true;
         // Keep the loser. It is about to be aged out for having no detection,
         // and its last known position is what makes the fusion drawable.
-        if (!compToLoser.has(dets[p.di].i)) {
-          compToLoser.set(dets[p.di].i, this.tracks[p.ti].id);
-        }
-        usedT.add(p.ti);
+        if (compLoser[k] === -1) compLoser[k] = this.tracks[ti].id;
+        usedT[ti] = 1;
         continue;
       }
-      const tr = this.tracks[p.ti];
-      const d = dets[p.di].c;
-      const box = [d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1];
-      for (let k = 0; k < 4; k++) tr.box[k] += (box[k] - tr.box[k]) * smoothing;
-      tr.cx = d.sx / d.cells;
-      tr.cy = d.sy / d.cells;
-      tr.area = d.cells;
+      const tr = this.tracks[ti];
+      const bw = cX1[k] - cX0[k] + 1, bh = cY1[k] - cY0[k] + 1;
+      tr.box[0] += (cX0[k] - tr.box[0]) * smoothing;
+      tr.box[1] += (cY0[k] - tr.box[1]) * smoothing;
+      tr.box[2] += (bw - tr.box[2]) * smoothing;
+      tr.box[3] += (bh - tr.box[3]) * smoothing;
+      tr.cx = cSx[k] / cCells[k];
+      tr.cy = cSy[k] / cCells[k];
+      tr.area = cCells[k];
       tr.age++;
       tr.misses = 0;
       tr.hold = Math.min(1, tr.age / holdFrames);
-      usedT.add(p.ti);
-      usedD.add(p.di);
-      compToTrack.set(dets[p.di].i, this.tracks.indexOf(tr));
+      usedT[ti] = 1;
+      usedD[di] = 1;
+      compTrack[k] = ti;
+      // By ID, not by index. Tracks are spliced out below, and the first
+      // version stored indices here and read them after the splice — so the
+      // frame a track died, a body could be painted with its neighbour's id.
+      compId[k] = tr.id;
     }
 
-    for (let ti = 0; ti < this.tracks.length; ti++) {
-      if (usedT.has(ti)) continue;
+    for (let ti = 0; ti < nT; ti++) {
+      if (usedT[ti]) continue;
       const tr = this.tracks[ti];
       tr.misses++;
       tr.hold *= 0.72;
@@ -429,41 +496,34 @@ export class BlobTracker {
       if (this.tracks[i].misses > patience) this.tracks.splice(i, 1);
     }
 
-    for (let di = 0; di < dets.length; di++) {
-      if (usedD.has(di)) continue;
-      const d = dets[di].c;
+    for (let di = 0; di < nDets; di++) {
+      if (usedD[di]) continue;
+      const k = detComp[di];
+      const x = cX0[k], y = cY0[k], w = cX1[k] - cX0[k] + 1, h = cY1[k] - cY0[k] + 1;
+      // Born on top of an existing track's territory means this is a split,
+      // not an arrival.
+      let split = false;
+      for (const t of this.tracks) {
+        if (iouRaw(t.box[0], t.box[1], t.box[2], t.box[3], x, y, w, h) > 0.05) { split = true; break; }
+      }
+      const box = new Float32Array(4);
+      box[0] = x; box[1] = y; box[2] = w; box[3] = h;
       const tr: BlobTrack = {
         id: this.nextId++,
-        box: new Float32Array([d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1]),
-        cx: d.sx / d.cells,
-        cy: d.sy / d.cells,
-        area: d.cells,
+        box,
+        cx: cSx[k] / cCells[k],
+        cy: cSy[k] / cCells[k],
+        area: cCells[k],
         age: 0, misses: 0, hold: 0, merged: false,
-        // Born on top of an existing track's territory means this is a split,
-        // not an arrival.
-        sinceSplit: this.tracks.some((t) =>
-          iouRaw(t.box[0], t.box[1], t.box[2], t.box[3],
-                 d.x0, d.y0, d.x1 - d.x0 + 1, d.y1 - d.y0 + 1) > 0.05) ? 0 : 999,
+        sinceSplit: split ? 0 : 999,
       };
       this.tracks.push(tr);
-      compToTrack.set(dets[di].i, this.tracks.length - 1);
+      compId[k] = tr.id;
     }
 
     // --- ownership map -----------------------------------------------------
     // One pass over the cells, via a component -> id lookup. Iterating the
     // whole grid once per component instead would be O(components * cells).
-    if (this.compId.length < comps.length) {
-      this.compId = new Int32Array(comps.length * 2);
-      this.compLoser = new Int32Array(comps.length * 2);
-    }
-    const compId = this.compId, compLoser = this.compLoser;
-    compId.fill(-1, 0, comps.length);
-    compLoser.fill(-1, 0, comps.length);
-    for (const [compIdx, trackIdx] of compToTrack) {
-      const tr = this.tracks[trackIdx];
-      if (tr) compId[compIdx] = tr.id;
-    }
-    for (const [compIdx, lostId] of compToLoser) compLoser[compIdx] = lostId;
     const { contest } = this;
     for (let i = 0; i < label.length; i++) {
       const l = label[i];

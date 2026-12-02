@@ -1,4 +1,5 @@
 import type { Field } from "../field";
+import { CUT_THRESHOLD } from "./echo2";
 import type { Source, SourceContext } from "../sources/types";
 import type { FrameReader } from "../lab/reader";
 
@@ -90,6 +91,17 @@ export class SectionSource implements Source {
     this.n = n;
   }
 
+  private isCut(): boolean {
+    const rd = this.reader;
+    let sum = 0, n = 0;
+    for (let i = 0; i < rd.lum.length; i++) {
+      if (!rd.inside[i]) continue;
+      sum += Math.abs(rd.lum[i] - rd.prev[i]);
+      n++;
+    }
+    return n > 32 && sum / n > CUT_THRESHOLD;
+  }
+
   write(field: Field, _ctx: SourceContext): void {
     if (!this.enabled) return;
     const rd = this.reader;
@@ -103,6 +115,15 @@ export class SectionSource implements Source {
 
     if (rd.tick !== this.lastTick) {
       this.lastTick = rd.tick;
+      // A cut is not movement. Across a cut every cell changes at once, and
+      // filing that as change ages the whole frame together — on footage that
+      // cuts every second and a half the OLD band became a solid wall of
+      // glyphs. After a cut the machine has no history of what it is looking
+      // at, so it keeps none: the same measured detector ECHO uses.
+      if (this.isCut()) {
+        age.fill(9999);
+        peak.fill(0);
+      } else
       for (let i = 0; i < age.length; i++) {
         if (delta[i] >= gate) {
           age[i] = 0;

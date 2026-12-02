@@ -31,6 +31,9 @@ export interface CompositorOptions {
    */
   historyFloor?: number;
   renderer?: import("./renderer").RendererKind;
+  rendererOptions?: import("./renderer").RendererOptions;
+  /** Every step is a new decoded frame; see `SourceContext.fresh`. */
+  driven?: boolean;
   /** Cap the loop. 0 runs at display rate. */
   maxFps?: number;
 }
@@ -41,6 +44,8 @@ export class Compositor {
   private grid: GridMetrics;
   private field: Field;
   private renderer: Renderer;
+  private rendererOptions?: import("./renderer").RendererOptions;
+  private driven = false;
   private sources: Source[] = [];
 
   private raf = 0;
@@ -76,7 +81,9 @@ export class Compositor {
     this.field = new Field(this.grid.cols, this.grid.rows);
     this.stats.cells = this.field.size;
 
-    this.renderer = createRenderer(opts.renderer ?? "row");
+    this.driven = opts.driven === true;
+    this.rendererOptions = opts.rendererOptions;
+    this.renderer = createRenderer(opts.renderer ?? "row", this.rendererOptions);
     this.renderer.mount(host, this.grid);
   }
 
@@ -112,7 +119,7 @@ export class Compositor {
 
   setRenderer(kind: import("./renderer").RendererKind): void {
     this.renderer.destroy();
-    this.renderer = createRenderer(kind);
+    this.renderer = createRenderer(kind, this.rendererOptions);
     this.renderer.mount(this.host, this.grid);
     this.stats.frames = 0;
   }
@@ -137,6 +144,7 @@ export class Compositor {
       grid: this.grid,
       time: (nowMs - this.startT) / 1000,
       dt,
+      fresh: this.driven || undefined,
     };
 
     this.field.beginFrame();

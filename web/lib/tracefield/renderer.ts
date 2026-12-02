@@ -193,13 +193,26 @@ export class RowRenderer implements Renderer {
 
 export type RendererKind = "single-pre" | "row" | "canvas";
 
-export function createRenderer(kind: RendererKind): Renderer {
+/**
+ * What a renderer needs beyond the grid.
+ *
+ * Only the canvas renderer reads these, and only an export sets them: on
+ * screen the device's own pixel ratio is the right answer, and the ground is
+ * whatever the page is. An encoded file can afford neither.
+ */
+export interface RendererOptions {
+  /** Fixed device scale. Omitted, the canvas follows `devicePixelRatio`. */
+  scale?: number;
+  /** Opaque ground. Omitted, the canvas keeps its transparent one. */
+  background?: string;
+}
+
+export function createRenderer(kind: RendererKind, opts?: RendererOptions): Renderer {
   if (kind === "canvas") {
     // Imported lazily so the DOM renderers stay free of a canvas dependency
     // and nothing that only draws text pulls the export path into its bundle.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { CanvasTraceRenderer } = require("./renderer-canvas") as typeof import("./renderer-canvas");
-    return new CanvasTraceRenderer();
+    return new CanvasTraceRenderer(opts?.scale, opts?.background);
   }
   return kind === "row" ? new RowRenderer() : new SinglePreRenderer();
 }

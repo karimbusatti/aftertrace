@@ -36,10 +36,42 @@ interface Props {
   alter: number;
   /** Milliseconds of decay when released. */
   residueMs?: number;
+  /**
+   * Multiplier on every layer's glyph size.
+   *
+   * The grid has a fixed grain and a capped cell count, and the cap TRUNCATES
+   * rows rather than coarsening the grain — so a field mounted full-bleed on a
+   * desktop monitor at phone grain would simply stop two thirds of the way
+   * down. Scaling the glyphs with the screen keeps the cell count, and so the
+   * composition, the same on every device: a laptop sees the same field a
+   * phone does, drawn larger.
+   */
+  cellScale?: number;
+  /**
+   * Keep stepping while the document is hidden. Only automated review needs
+   * this; for a visitor it is a battery drain on a page nobody can see.
+   */
+  runHidden?: boolean;
+}
+
+/** One rounding rule for the browser and the exporter, or their grids differ. */
+export function cellSize(cell: number, scale: number): number {
+  return Math.round(cell * scale * 2) / 2;
+}
+
+/**
+ * How much larger to draw the glyphs on this screen.
+ *
+ * Anchored to the largest phone in the test matrix, so every phone draws at
+ * the authored grain and only bigger screens scale up.
+ */
+export function cellScaleFor(w: number, h: number): number {
+  const s = Math.sqrt((w * h) / (430 * 932));
+  return Math.min(2.4, Math.max(1, s));
 }
 
 export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStack(
-  { layers, video, alter, residueMs = 620 },
+  { layers, video, alter, residueMs = 620, cellScale = 1, runHidden = false },
   ref
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -82,10 +114,11 @@ export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStac
       el.style.color = layer.color;
       host.appendChild(el);
 
+      const cell = cellSize(layer.cell, cellScale);
       const comp = new Compositor(el, {
         grid: {
-          fontSize: layer.cell,
-          lineHeight: Math.max(5, Math.round(layer.cell * 1.22)),
+          fontSize: cell,
+          lineHeight: Math.max(5, Math.round(cell * 1.22)),
           letterSpacing: 0,
           maxCells: 14000,
         },
@@ -105,7 +138,11 @@ export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStac
     let raf = 0;
     let timer = 0;
     let ticks = 0;
-    const step = (now: number) => { for (const c of comps) c.step(now); ticks++; };
+    const step = (now: number) => {
+      if (!runHidden && document.hidden) return;
+      for (const c of comps) c.step(now);
+      ticks++;
+    };
     const loop = (now: number) => { raf = requestAnimationFrame(loop); step(now); };
     raf = requestAnimationFrame(loop);
 
@@ -114,7 +151,8 @@ export const FieldStack = forwardRef<FieldStackHandle, Props>(function FieldStac
     const watchdog = window.setInterval(() => {
       const before = ticks;
       window.setTimeout(() => {
-        if (ticks !== before || timer) return;
+        // A hidden page is meant to be idle, not starved; leave rAF alone.
+        if (ticks !== before || timer || (!runHidden && document.hidden)) return;
         cancelAnimationFrame(raf); raf = 0;
         timer = window.setInterval(() => step(performance.now()), 16);
       }, 250);

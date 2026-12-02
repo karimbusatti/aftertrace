@@ -74,7 +74,7 @@ const SHIFT_R = 3;
  * Measured on the production clip: ordinary hand-held motion sits well under
  * 0.06, the four hard cuts spike past 0.15.
  */
-const CUT_THRESHOLD = 0.12;
+export const CUT_THRESHOLD = 0.12;
 
 export class EchoCompositionSource implements Source {
   readonly id: string;

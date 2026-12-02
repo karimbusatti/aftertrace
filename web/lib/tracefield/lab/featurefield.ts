@@ -146,6 +146,21 @@ export class FeatureFieldSource implements Source {
   /** Grain-corrected corner threshold, recomputed each step. */
   private liveQuality = 0.0022;
 
+  /*
+   * Everything the top-up needs, allocated once.
+   *
+   * The first version built an object per candidate cell and sorted them, and
+   * gave every new feature two fresh trail arrays. Features die constantly, so
+   * the top-up runs on almost every frame, and the garbage it left was enough
+   * to put a 30-70ms collector pause into one frame in ten — on a phone, a
+   * visible stutter in an effect whose whole subject is steady attention.
+   * Same selection now, no allocation in the loop.
+   */
+  private candScore = new Float32Array(0);
+  private candCell = new Int32Array(0);
+  private candOrder = new Int32Array(0);
+  private pool: Feat[] = [];
+
   private step(size: number): void {
     const rd = this.reader;
     const cols = rd.cols;
@@ -168,6 +183,9 @@ export class FeatureFieldSource implements Source {
     if (this.residue.length !== size) {
       this.residue = new Float32Array(size);
       this.occupancy = new Uint8Array(size);
+      this.candScore = new Float32Array(size);
+      this.candCell = new Int32Array(size);
+      this.candOrder = new Int32Array(size);
     }
     for (let i = 0; i < this.residue.length; i++) this.residue[i] *= residueDecay;
 
@@ -180,7 +198,8 @@ export class FeatureFieldSource implements Source {
         continue;
       }
       this.tensor(c, r, this.t);
-      const [sxx, syy, sxy, sxt, syt] = this.t;
+      const t = this.t;
+      const sxx = t[0], syy = t[1], sxy = t[2], sxt = t[3], syt = t[4];
       const det = sxx * syy - sxy * sxy;
       const tr = sxx + syy;
       const lambdaMin = (tr - Math.sqrt(Math.max(0, tr * tr - 4 * det))) * 0.5;
@@ -203,7 +222,13 @@ export class FeatureFieldSource implements Source {
       f.ty[f.head] = f.y;
       if (f.len < TRAIL) f.len++;
     }
-    this.feats = this.feats.filter((f) => f.alive);
+    let live = 0;
+    for (let k = 0; k < this.feats.length; k++) {
+      const f = this.feats[k];
+      if (f.alive) this.feats[live++] = f;
+      else this.pool.push(f);
+    }
+    this.feats.length = live;
 
     // --- top up ------------------------------------------------------------
     const deficit = capacity - this.feats.length;
@@ -212,31 +237,39 @@ export class FeatureFieldSource implements Source {
       const D = minDistance;
       for (const f of this.feats) this.stamp(Math.round(f.x), Math.round(f.y), D, cols, rd.rows);
 
-      const cand: { s: number; c: number; r: number }[] = [];
-      const stepC = 1;
-      for (let r = rd.y0 + 2; r < rd.y1 - 2; r += stepC) {
-        for (let c = rd.x0 + 2; c < rd.x1 - 2; c += stepC) {
-          if (this.occupancy[r * cols + c]) continue;
-          this.tensor(c, r, this.t);
-          const [sxx, syy, sxy] = this.t;
+      const score = this.candScore, cell = this.candCell, order = this.candOrder;
+      const t = this.t;
+      let n = 0;
+      for (let r = rd.y0 + 2; r < rd.y1 - 2; r++) {
+        for (let c = rd.x0 + 2; c < rd.x1 - 2; c++) {
+          const i = r * cols + c;
+          if (this.occupancy[i]) continue;
+          this.tensor(c, r, t);
+          const sxx = t[0], syy = t[1], sxy = t[2];
           const det = sxx * syy - sxy * sxy;
           const trc = sxx + syy;
           const lambdaMin = (trc - Math.sqrt(Math.max(0, trc * trc - 4 * det))) * 0.5;
           if (lambdaMin < quality) continue;
-          cand.push({ s: lambdaMin, c, r });
+          score[n] = lambdaMin;
+          cell[n] = i;
+          order[n] = n;
+          n++;
         }
       }
-      cand.sort((a, b) => b.s - a.s);
+      // Strongest corners first, exactly as before.
+      order.subarray(0, n).sort((a, b) => score[b] - score[a]);
       let added = 0;
-      for (const k of cand) {
-        if (added >= deficit) break;
-        if (this.occupancy[k.r * cols + k.c]) continue;
-        this.stamp(k.c, k.r, D, cols, rd.rows);
-        const f: Feat = {
-          x: k.c, y: k.r, age: 0, alive: true,
+      for (let k = 0; k < n && added < deficit; k++) {
+        const i = cell[order[k]];
+        if (this.occupancy[i]) continue;
+        const c = i % cols, r = (i - c) / cols;
+        this.stamp(c, r, D, cols, rd.rows);
+        const f = this.pool.pop() ?? {
+          x: 0, y: 0, age: 0, alive: true,
           tx: new Float32Array(TRAIL), ty: new Float32Array(TRAIL), head: 0, len: 1,
         };
-        f.tx[0] = k.c; f.ty[0] = k.r;
+        f.x = c; f.y = r; f.age = 0; f.alive = true; f.head = 0; f.len = 1;
+        f.tx[0] = c; f.ty[0] = r;
         this.feats.push(f);
         added++;
       }
@@ -325,6 +358,7 @@ export class FeatureFieldSource implements Source {
 
   dispose(): void {
     this.feats = [];
+    this.pool = [];
     this.residue = new Float32Array(0);
     this.occupancy = new Uint8Array(0);
   }

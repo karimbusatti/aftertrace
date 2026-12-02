@@ -312,9 +312,10 @@ export class PortraitSource implements Source {
     if (!this.ensure(cols, rows) || !this.ctx) return;
 
     this.track(src);
-    // Re-derive only when the decoder has actually advanced.
-    const recompute =
-      this.dirty || this.noFrameCallback || this.frameSeq !== this.lastSeq;
+    // Re-derive only when the decoder has actually advanced — unless the
+    // caller drives the frames, in which case it already knows.
+    const recompute = ctx.fresh === true
+      || this.dirty || this.noFrameCallback || this.frameSeq !== this.lastSeq;
 
     if (recompute) {
     const { w: sw, h: sh } = sizeOf(src);

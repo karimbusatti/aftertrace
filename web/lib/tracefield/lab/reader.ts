@@ -246,8 +246,9 @@ export class FrameReader implements Source {
     // two out of three ticks and make the decay rate depend on the refresh.
     const t = this.currentTimeOf(src);
     const clockAdvanced = t >= 0 && (this.lastTime < 0 || t - this.lastTime >= MIN_FRAME_STEP || t < this.lastTime);
-    const fresh =
-      !this.primed || this.noFrameCallback || this.frameSeq !== this.lastSeq || clockAdvanced;
+    // When the caller drives the frames it knows; otherwise infer.
+    const fresh = ctx.fresh === true
+      || !this.primed || this.noFrameCallback || this.frameSeq !== this.lastSeq || clockAdvanced;
     if (!fresh) return;
 
     const { w: sw, h: sh } = sizeOf(src);

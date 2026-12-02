@@ -1,9 +1,11 @@
 import type { Compositor } from "../compositor";
+import { FRAMING } from "@/lib/framing";
 import { MEDIA_RAMP, TRACE_RAMP, TRACE_RAMP_EDGE, type Ramp } from "../ramp";
 import { MediaSource } from "../sources/media";
 import { FrameReader } from "../lab/reader";
 import { BlobTracker } from "../lab/blob";
 import { FlowSource } from "../lab/flow";
+import { FeatureFieldSource } from "../lab/featurefield";
 import { MassSource } from "./mass";
 import { EchoLayerSource } from "./echo";
 import { EchoCompositionSource, type EchoComposition } from "./echo2";
@@ -63,7 +65,7 @@ export interface Engine {
 }
 
 /** Framing shared by every engine, so a cut between them is a cut in treatment only. */
-const FRAME = { fit: "cover" as const, zoom: 1.45, fy: 0.44 };
+const FRAME = { fit: "cover" as const, zoom: FRAMING.zoom, fy: FRAMING.fy };
 /*
  * One framing for all six. The shipped compositions read this clip at zoom
  * 1.5-2.8 and they are right to: at zoom 1 the crowd is small enough that a
@@ -79,6 +81,31 @@ function reader(c: Compositor, video: () => HTMLVideoElement | null): FrameReade
   return rd;
 }
 
+/**
+ * THE SCENE.
+ *
+ * Six of the seven perceptions draw only what CHANGES — motion, age, tracked
+ * corners, separated bodies. On footage that cuts every second and a half,
+ * that left the screen mostly black with marks floating in it, and nobody
+ * could tell what the marks were marks OF. The machine's reading needs the
+ * thing it is reading.
+ *
+ * So the footage itself is laid underneath, as characters: a fine, dim
+ * luminance field, the same material as everything above it. The perception
+ * then reads as what it is — a selection made from a scene you can see —
+ * rather than as noise. It is still only glyphs, still black and white.
+ */
+export const SCENE_LAYER: EngineLayer = {
+  key: "scene",
+  cell: 7,
+  ramp: MEDIA_RAMP,
+  color: "#5e5e58",
+  setup(c, video) {
+    c.add(new MediaSource("scene", video, { edgeBoost: 0.4, gamma: 1.25, floor: 0.09, ...FRAME }));
+    return () => {};
+  },
+};
+
 export const ENGINES: Engine[] = [
   // ---------------------------------------------------------------- TRACE --
   {
@@ -93,11 +120,16 @@ export const ENGINES: Engine[] = [
         ramp: MEDIA_RAMP,
         historyMs: 900,
         historyDiffusion: 0.13,
-        historyFloor: 0.1,
+        historyFloor: 0.06,
         color: LAYER_GREY[0],
         setup(c, video) {
+          // Structure, not tone. Weighted toward edges, the street's flat grey
+          // drops out and what is drawn is the outline of things — which is
+          // also what leaves a trail when it moves. Weighted toward tone, a
+          // light street filled every cell and the field was a wall; with the
+          // old high floor and little edge weight it fell apart into fragments.
           c.add(new MediaSource("m", video, {
-            edgeBoost: 0.24, gamma: 1.7, floor: 0.28, ...FRAME,
+            edgeBoost: 0.62, gamma: 1.5, floor: 0.22, ...FRAME,
           }));
           return (v) => { c.historyMs = v; };
         },
@@ -293,6 +325,41 @@ function echoLayers(
 }
 
 /** The stack the first study judged. Kept for the before / after comparison. */
+// --------------------------------------------------------------- FEATURE --
+//
+// Promoted from the lab study `feat-anchors`. The drawn quantity is a direct
+// measurement — how long the tracker has held a corner — so a two-frame contact
+// and a two-second anchor are different glyphs, not different opacities.
+//
+// What changed on promotion: a short history. Alone, anchors at browsing grain
+// are a scatter of marks too sparse to read as a figure (the study rendered
+// almost black). Letting each mark persist for a fraction of a second makes the
+// held points draw the paths they were held along, which is still nothing but
+// the measurement, seen over time.
+ENGINES.push({
+  id: "feature",
+  name: "FEATURE",
+  line: "what it could hold on to.",
+  variable: { label: "attention", min: 80, max: 420, step: 10, value: 300, unit: (v) => `${Math.round(v)} points` },
+  layers: [
+    {
+      key: "anchors",
+      cell: 9,
+      ramp: TRACE_RAMP,
+      historyMs: 700,
+      historyDiffusion: 0.06,
+      historyFloor: 0.06,
+      color: LAYER_GREY[0],
+      setup(c, video) {
+        const rd = reader(c, video);
+        const f = new FeatureFieldSource("feat", rd, { variant: "anchors", capacity: 300, minDistance: 2 });
+        c.add(f);
+        return (v) => f.configure({ capacity: Math.round(v) });
+      },
+    },
+  ],
+});
+
 export const ECHO_LEGACY_LAYERS: EngineLayer[] = [
   {
     key: "legacy-forgotten", cell: 21, ramp: SHARD, color: LAYER_GREY[3],
@@ -367,5 +434,5 @@ export const ECHO_VARIANTS: Record<string, EngineLayer[]> = {
  * actually took. DRIFT is close and reads as smear on a crowd; SURVIVAL erodes
  * to near-nothing at several moments.
  */
-ENGINES[4].layers = ECHO_VARIANTS.a;
+ENGINES.find((e) => e.id === "echo")!.layers = ECHO_VARIANTS.a;
 ECHO_VARIANTS.legacy = ECHO_LEGACY_LAYERS;
