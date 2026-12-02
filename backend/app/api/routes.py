@@ -340,6 +340,45 @@ async def process_video_endpoint(
         ) from e
 
 
+# Stills run on worker threads, so they cannot stall the event loop — but each
+# is still a full decode and render, and an unbounded number of them at once
+# would starve the real renders. Two at a time is enough for one visitor
+# browsing quickly; the browser only ever asks for the effect on screen.
+_STILL_SLOTS = asyncio.Semaphore(2)
+
+
+def _render_still_file(input_path: Path, output_path: Path, frames: int, **render) -> bytes | None:
+    """Render the first `frames` frames and return the last as a JPEG. Blocking."""
+    # Bound the decode by FRAMES, not by seconds: `max_seconds` is multiplied
+    # by the container's declared rate, and a clip that claims 1000fps would
+    # otherwise turn a ten-frame still into a ten-thousand-frame render.
+    probe = cv2.VideoCapture(str(input_path))
+    fps = probe.get(cv2.CAP_PROP_FPS) or 0.0
+    probe.release()
+    fps = fps if 1.0 <= fps <= 240.0 else 24.0
+    process_video(
+        input_path=str(input_path),
+        output_path=str(output_path),
+        return_metadata=False,
+        max_seconds=frames / fps,
+        **render,
+    )
+    cap = cv2.VideoCapture(str(output_path))
+    last = None
+    read = 0
+    while read < frames + 2:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        last = frame
+        read += 1
+    cap.release()
+    if last is None:
+        return None
+    ok, buf = cv2.imencode(".jpg", last, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+    return buf.tobytes() if ok else None
+
+
 @router.post("/still")
 async def render_still(
     file: UploadFile = File(...),
@@ -372,8 +411,9 @@ async def render_still(
     show each of them in a state the visitor will never see again. Ten frames
     is under a fifth of a second of footage and is enough for them to settle.
 
-    Synchronous on purpose. A job id, a poll and a second request would cost
-    more round trips than the render itself.
+    One request, one answer: a job id, a poll and a second request would cost
+    more round trips than the render itself. The render itself runs on a
+    worker thread, so the server keeps answering everything else meanwhile.
     """
     if preset not in PRESETS:
         raise HTTPException(status_code=404, detail=f"unknown preset: {preset}")
@@ -384,34 +424,26 @@ async def render_still(
 
     try:
         await save_upload_capped(file, input_path, MAX_UPLOAD_BYTES)
+        # The same limits /process enforces: a still is no excuse to accept a
+        # clip the real render would refuse.
+        limit_error = check_video_limits(str(input_path))
+        if limit_error:
+            raise HTTPException(status_code=400, detail=limit_error["error"])
         frames = max(1, min(48, warmup_frames))
-        process_video(
-            input_path=str(input_path),
-            output_path=str(output_path),
-            preset=preset,
-            return_metadata=False,
-            max_edge=max_edge,
-            max_seconds=frames / 24.0,
-            crop_aspect=crop_aspect,
-            crop_zoom=crop_zoom,
-            crop_fy=crop_fy,
-            out_edge=out_edge,
-            alter=alter,
-        )
-        cap = cv2.VideoCapture(str(output_path))
-        last = None
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            last = frame
-        cap.release()
-        if last is None:
+        async with _STILL_SLOTS:
+            jpeg = await asyncio.to_thread(
+                _render_still_file, input_path, output_path, frames,
+                preset=preset,
+                max_edge=max_edge,
+                crop_aspect=crop_aspect,
+                crop_zoom=crop_zoom,
+                crop_fy=crop_fy,
+                out_edge=out_edge,
+                alter=alter,
+            )
+        if jpeg is None:
             raise HTTPException(status_code=500, detail="the frame could not be rendered")
-        ok, buf = cv2.imencode(".jpg", last, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
-        if not ok:
-            raise HTTPException(status_code=500, detail="the frame could not be encoded")
-        return Response(content=buf.tobytes(), media_type="image/jpeg")
+        return Response(content=jpeg, media_type="image/jpeg")
     finally:
         input_path.unlink(missing_ok=True)
         output_path.unlink(missing_ok=True)
