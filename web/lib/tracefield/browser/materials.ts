@@ -53,6 +53,16 @@ export const DUST: Ramp = {
   glyphs: [BLANK, "·", "·", "."],
 };
 
+/**
+ * The scene underneath a perception. Weight only — no letterforms, nothing
+ * directional — so the footage reads as a quiet halftone and every shaped
+ * glyph on screen belongs to what the machine marked.
+ */
+export const SCENE: Ramp = {
+  id: "scene",
+  glyphs: [BLANK, "·", ".", ".", ":", ":", "-", "="],
+};
+
 /** ECHO's oldest layer. Fragments — present, unreadable. */
 export const SHARD: Ramp = {
   id: "shard",

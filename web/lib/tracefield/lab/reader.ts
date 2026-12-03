@@ -105,6 +105,16 @@ export class FrameReader implements Source {
   delta = new Float32Array(0);
   /** Decayed motion memory. */
   motion = new Float32Array(0);
+  /**
+   * Change with the camera taken out: the frame's overall shift is found and
+   * removed, then a cell counts only by how far its value is from the nearest
+   * matching value around it a frame ago. A hand-held shot moves every
+   * textured cell by a cell or two; a person walking replaces what was there.
+   * `delta` cannot tell those apart. This can, roughly.
+   */
+  still = new Float32Array(0);
+  readonly stillHist = new Int32Array(64);
+  stillCount = 0;
   /** 1 where the drawn image covers this cell. */
   inside = new Uint8Array(0);
 
@@ -211,6 +221,7 @@ export class FrameReader implements Source {
     this.prev = new Float32Array(n);
     this.delta = new Float32Array(n);
     this.motion = new Float32Array(n);
+    this.still = new Float32Array(n);
     this.inside = new Uint8Array(n);
     this.cols = cols;
     this.rows = rows;
@@ -306,6 +317,7 @@ export class FrameReader implements Source {
       prev.set(next);
       delta.fill(0);
       motion.fill(0);
+      this.still.fill(0);
       this.ambient = 0;
       this.ambientMotion = 0;
       this.primed = true;
@@ -337,6 +349,7 @@ export class FrameReader implements Source {
         if (inside[i]) { hist[(d * 63) | 0]++; n++; }
       }
       this.deltaCount = n;
+      this.compensate(lum, prev, inside, gain);
       this.ambient = n > 32 ? this.percentile(0.6) : 0;
       const fadedA = this.ambientMotion * dec;
       this.ambientMotion = this.ambient > fadedA ? this.ambient : fadedA;
@@ -371,6 +384,74 @@ export class FrameReader implements Source {
       if (acc >= target) return bin / 63;
     }
     return 1;
+  }
+
+  /** As `percentile`, over `still`. */
+  stillPercentile(p: number): number {
+    const n = this.stillCount;
+    if (n === 0) return 0;
+    const target = n * p;
+    let acc = 0;
+    for (let bin = 0; bin < 64; bin++) {
+      acc += this.stillHist[bin];
+      if (acc >= target) return bin / 63;
+    }
+    return 1;
+  }
+
+  private compensate(lum: Float32Array, prev: Float32Array, inside: Uint8Array, gain: number) {
+    const { cols, rows, still } = this;
+    // The camera's shift: the whole-cell offset that best lines the frames up.
+    const R = 3;
+    let bx = 0, by = 0, best = Infinity;
+    for (let sy = -R; sy <= R; sy++) {
+      for (let sx = -R; sx <= R; sx++) {
+        let sum = 0, n = 0;
+        for (let r = R; r < rows - R; r += 2) {
+          for (let c = R; c < cols - R; c += 2) {
+            const i = r * cols + c;
+            const j = i - sy * cols - sx;
+            if (!inside[i] || !inside[j]) continue;
+            sum += Math.abs(lum[i] - prev[j]);
+            n++;
+          }
+        }
+        const m = n ? sum / n : Infinity;
+        if (m < best) { best = m; bx = sx; by = sy; }
+      }
+    }
+    const hist = this.stillHist;
+    hist.fill(0);
+    let n = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        if (!inside[i]) { still[i] = 0; continue; }
+        const v = lum[i];
+        let d = 1;
+        // The nearest match around where this cell was, after the shift.
+        for (let dy = -1; dy <= 1; dy++) {
+          const rr = r - by + dy;
+          if (rr < 0 || rr >= rows) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const cc = c - bx + dx;
+            if (cc < 0 || cc >= cols) continue;
+            const j = rr * cols + cc;
+            if (!inside[j]) continue;                 // off the image: no data
+            const e = Math.abs(v - prev[j]);
+            if (e < d) d = e;
+          }
+        }
+        // Nothing to compare with (shifted off the image): no claim of change.
+        if (d === 1) d = 0;
+        d *= gain;
+        if (d > 1) d = 1;
+        still[i] = d;
+        hist[(d * 63) | 0]++;
+        n++;
+      }
+    }
+    this.stillCount = n;
   }
 
   private insideCount(inside: Uint8Array): number {

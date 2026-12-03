@@ -109,9 +109,12 @@ export class SectionSource implements Source {
     this.ensure(field.size);
 
     const { band, minAge, maxAge, keep, gate: floorGate, pitch, survival, gain, floor } = this.o;
-    const gate = Math.max(floorGate, rd.percentile(1 - keep));
+    // Change with the camera taken out (see `FrameReader.still`): on a
+    // hand-held shot the raw difference files every textured cell as moved,
+    // and the section was a wall.
+    const gate = Math.max(floorGate, rd.stillPercentile(1 - keep));
     const { age, peak } = this;
-    const { delta, inside, cols } = rd;
+    const { still: delta, inside, cols } = rd;
 
     if (rd.tick !== this.lastTick) {
       this.lastTick = rd.tick;

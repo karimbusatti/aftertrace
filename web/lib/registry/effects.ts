@@ -74,7 +74,7 @@ export const EFFECTS: EffectDefinition[] = [
     engine: "tracefield",
     visibility: "public",
     order: 1,
-    preview: { kind: "tracefield", live: true, layers: layers("trace") },
+    preview: { kind: "tracefield", live: true, layers: overScene(layers("trace")) },
     export: { kind: "tracefield-canvas" },
     alter: {
       label: "persistence", min: 250, max: 2800, step: 50, value: 900,

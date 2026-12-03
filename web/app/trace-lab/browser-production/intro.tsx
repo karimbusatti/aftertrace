@@ -1,40 +1,41 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { scan } from "./subject";
 
 /**
  * THE OPENING.
  *
- * A lens, drawn in characters, looking for you. Drag and it turns to follow;
- * tap and it comes apart, the pieces settle into the name, and the camera goes
- * through the name into the first perception, which has been reading the
- * footage underneath the whole time.
+ * A person, held the way a machine holds one: as a scan. A horizontal plane
+ * passes down a head and shoulders and leaves behind it a cloud of measured
+ * points; the cloud turns on a turntable, leaving an afterimage where it just
+ * was. Tilt the phone, or drag, and it turns to look at you. Tap and it comes
+ * apart, the pieces settle into the name, and the camera goes through the
+ * name into the first perception, which has been reading the footage
+ * underneath the whole time.
  *
- *   BOOT       A rule of `=` draws across the top: the name, the instrument's
- *              clock, and the line between them.
- *   LENS       A camera lens — rings, barrel, glass — ray-marched per cell and
- *              lit from one side, so the density ramp describes volume rather
- *              than texture. It wanders, then turns toward the visitor's finger.
- *   DISSOLVE   On the tap the lens loses its structure: characters swap for
- *              random ones from the same ramp and drop out.
+ *   SCAN       The plane draws down the figure, measuring as it goes.
+ *   TURN       The cloud, rotated and projected per frame, lit from one side
+ *              so the density ramp describes volume. A ring keeps passing
+ *              over it: the machine re-reading what it already has.
+ *   DISSOLVE   On the tap the figure loses its structure: characters swap for
+ *              random ones and drop out.
  *   NAME       What is left settles into AFTERTRACE, engraved in rows of `=`.
- *   ZOOM       The camera accelerates into the thickest stroke of the name
- *              until one character fills the screen, and cuts.
- *   ENTER      The cover fades and the field is there.
+ *   ZOOM       The camera cuts into one letter, closer each time, until it
+ *              fills the screen, and cuts to the field.
  *
- * Everything is drawn into one canvas as rows of text — a few hundred
- * `fillText` calls a frame, cheap enough for a phone.
+ * Everything is drawn into one canvas as rows of text.
  */
 
 /** Light → dense. Every glyph is plain ASCII, so the grid never shears. */
-const RAMP = " .:-=+*%#0NM";
+const SUBJECT = " .:-=+*o%#0NM";
 const NOISE = "=+<>!?I3958AO0N:;-/\\|*%#";
 const NAME = "AFTERTRACE";
 
 /** Timeline, in ms. */
 const T = {
-  lensIn: 500, lensInEnd: 1700,
-  prompt: 1900,
+  scanIn: 450, scanEnd: 2650,
+  prompt: 2500,
   // after the tap
   dissolve: 0, dissolveEnd: 650,
   name: 380, nameEnd: 1350,
@@ -86,35 +87,6 @@ function timecode(seconds: number, fps = 24): string {
   return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(f % fps)}`;
 }
 
-// ── the lens, as a signed distance field ─────────────────────────────────
-// Object space: the optical axis is +z, toward the viewer.
-
-function torus(x: number, y: number, z: number, R: number, r: number): number {
-  const q = Math.sqrt(x * x + y * y) - R;
-  return Math.sqrt(q * q + z * z) - r;
-}
-
-/** Returns distance; writes the material of the nearest part into `mat[0]`. */
-function lensSDF(x: number, y: number, z: number, mat: Int8Array): number {
-  const rho = Math.sqrt(x * x + y * y);
-  // Front ring, the widest: knurled metal.
-  let d = torus(x, y, z, 0.86, 0.12); let m = 1;
-  // Barrel behind it, so a tilted lens has a side.
-  const barrel = Math.max(Math.abs(rho - 0.84) - 0.07, Math.abs(z + 0.34) - 0.3);
-  if (barrel < d) { d = barrel; m = 2; }
-  // Two inner rings, stepping back into the lens.
-  const r2 = torus(x, y, z + 0.1, 0.64, 0.07);
-  if (r2 < d) { d = r2; m = 2; }
-  const r3 = torus(x, y, z + 0.2, 0.47, 0.055);
-  if (r3 < d) { d = r3; m = 2; }
-  // The glass: a dome, bounded by the innermost ring.
-  const dz = z + 0.92;
-  const glass = Math.max(Math.sqrt(x * x + y * y + dz * dz) - 1.0, rho - 0.46);
-  if (glass < d) { d = glass; m = 3; }
-  mat[0] = m;
-  return d;
-}
-
 interface Props {
   width: number;
   height: number;
@@ -132,6 +104,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLSpanElement>(null);
+  const metaRef = useRef<HTMLSpanElement>(null);
   const tapAt = useRef(0);
   const startRef = useRef(0);
   const pointer = useRef({ x: 0, y: 0, active: false, downX: 0, downY: 0, down: false });
@@ -234,9 +207,9 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
     const sans = cssVar("--font-grotesk", "system-ui, sans-serif");
 
     // ── grids ───────────────────────────────────────────────────────────
-    // Two of them. The lens wants glyphs small enough to carry shading; the
+    // Two of them. The figure wants glyphs small enough to carry shading; the
     // name wants them smaller still, so each letter is cut in a dozen or more
-    // rows — at the lens's grain a letter is four rows tall and reads as a
+    // rows — at the figure's grain a letter is four rows tall and reads as a
     // row of dashes, not a word.
     const scale0 = Math.max(1, cell / 9);
     const makeGrid = (size: number) => {
@@ -275,7 +248,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
       return { fs, cw, ch, cols, rows, N, glyph, tone, seed, draw, clear };
     };
     const TONES = ["", "#5b5b55", "#aeaea7", "#f4f4f0"];
-    const A = makeGrid(6.5 * scale0);                                  // the lens
+    const A = makeGrid(6 * scale0);                                    // the subject
     const B = makeGrid(Math.min(7, Math.max(4, width / 92)) * scale0 / Math.max(1, scale0 * 0.75)); // the name
 
     // ── the name, as a mask on the fine grid ────────────────────────────
@@ -364,117 +337,203 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
       }
     }
 
-    // ── the lens, per frame ─────────────────────────────────────────────
+    // ── the subject, per frame ──────────────────────────────────────────
+    // The cloud is taken once; a frame only rotates and projects it.
+    const big = width * height > 900_000;
+    const cloud = scan(big ? 210 : 170, big ? 260 : 210);
     const cx = width / 2, cy = height * 0.45;
-    const S = Math.min(width * 0.5, height * 0.36);   // px per world unit
-    const camZ = 3.4, focal = 3.4;                    // a long lens: little distortion
-    const L = (() => { const l = [-0.55, 0.6, 0.58]; const n = Math.hypot(l[0], l[1], l[2]); return l.map((v) => v / n); })();
-    const mat = new Int8Array(1);
-    // Rest at three quarters, so the barrel shows and the lens has a side.
-    const REST_YAW = -0.62, REST_PITCH = 0.3;
-    const gaze = { yaw: REST_YAW, pitch: REST_PITCH };
+    const S = Math.min(width * 0.6, height * 0.33);   // px per world unit
+    const Y0 = (cloud.top + cloud.bottom) / 2;         // turn about the middle
+    const camZ = 4.2, focal = 4.2;
+    const L = (() => { const l = [-0.62, 0.38, 0.7]; const n = Math.hypot(l[0], l[1], l[2]); return l.map((v) => v / n); })();
+    const zbuf = new Float32Array(A.N);
+    const shade = new Float32Array(A.N);
+    const smooth = new Float32Array(A.N);
+    const fresh = new Uint8Array(A.N);
+    // Where the figure was a moment ago. Turning, it leaves this behind.
+    const ghost = new Float32Array(A.N);
+    const pose = { yaw: 0.85, pitch: 0.06, last: 0 };
+    const meta = metaRef;
 
-    const renderLens = (t: number, reveal: number) => {
-      const { cw, ch, cols, rows, glyph, tone, seed } = A;
+    /**
+     * `reveal`: how much of the scan has been taken, top to bottom, 0 → 1.
+     * Before it is complete the figure is being acquired; after, a scan ring
+     * keeps passing over it — the machine re-reading what it already has.
+     */
+    const renderSubject = (t: number, reveal: number) => {
+      const { cw, ch, cols, rows, glyph, tone } = A;
+      const dt = pose.last ? Math.min(64, t - pose.last) : 16;
+      pose.last = t;
       const p = pointer.current;
       const tl = tilt.current;
-      let ty: number, tp: number;
+      let ty: number | null = null, tp = 0.06;
       if (p.active) {
-        // It turns to look at the visitor: its axis points at the finger.
-        ty = Math.max(-0.95, Math.min(0.95, ((p.x - cx) / width) * 2.0));
-        tp = Math.max(-0.75, Math.min(0.75, ((p.y - cy) / height) * 1.7));
+        // It turns to look at the visitor's finger.
+        ty = Math.max(-1.2, Math.min(1.2, ((p.x - cx) / width) * 2.4));
+        tp = Math.max(-0.5, Math.min(0.5, ((p.y - cy) / height) * 1.3));
       } else if (tl.active) {
         // Or at where the phone says the visitor is.
-        ty = tl.yaw;
-        tp = tl.pitch;
-      } else {
-        ty = REST_YAW + 0.38 * Math.sin(t * 0.00029) + 0.12 * Math.sin(t * 0.00083);
-        tp = REST_PITCH + 0.16 * Math.sin(t * 0.00021 + 1.1);
+        ty = tl.yaw * 1.25;
+        tp = tl.pitch * 0.7;
       }
-      const k = reducedMotion ? 1 : p.active ? 0.14 : tl.active ? 0.1 : 0.035;
-      gaze.yaw += (ty - gaze.yaw) * k;
-      gaze.pitch += (tp - gaze.pitch) * k;
-      const spin = reducedMotion ? 0 : t * 0.0009;
+      const review = (window as unknown as { __introYaw?: number }).__introYaw;
+      if (typeof review === "number") {
+        pose.yaw = review; pose.pitch = 0.06;          // review only: hold a pose
+      } else if (reducedMotion) {
+        pose.yaw = 0.55; pose.pitch = 0.06;
+      } else if (ty === null) {
+        // Nobody to look at: the turntable.
+        pose.yaw += dt * 0.00042;
+        pose.pitch += (0.06 - pose.pitch) * 0.05;
+      } else {
+        // The shortest way round to face them.
+        let dy = ty - pose.yaw;
+        dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        pose.yaw += dy * 0.12;
+        pose.pitch += (tp - pose.pitch) * 0.12;
+      }
+      const cyw = Math.cos(pose.yaw), syw = Math.sin(pose.yaw);
+      const cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch);
 
-      const cyw = Math.cos(gaze.yaw), syw = Math.sin(gaze.yaw);
-      const cp = Math.cos(gaze.pitch), sp = Math.sin(gaze.pitch);
-      const toObj = (x: number, y: number, z: number, out: number[]) => {
-        const x1 = cyw * x - syw * z, z1 = syw * x + cyw * z;
-        out[0] = x1; out[1] = cp * y + sp * z1; out[2] = -sp * y + cp * z1;
-      };
-      const toWorld = (x: number, y: number, z: number, out: number[]) => {
-        const y1 = cp * y - sp * z, z1 = sp * y + cp * z;
-        out[0] = cyw * x + syw * z1; out[1] = y1; out[2] = -syw * x + cyw * z1;
-      };
+      zbuf.fill(-9);
+      fresh.fill(0);
+      const { p: P, n: Nn, ring, count } = cloud;
+      const acquiring = reveal < 1;
+      // After acquisition, a ring sweeps down the figure every few seconds.
+      const sweep = acquiring || reducedMotion ? -1 : ((t % 5600) / 5600) * 1.5 - 0.25;
+      for (let k = 0; k < count; k++) {
+        const rg = ring[k];
+        if (rg > reveal) continue;
+        const o = k * 3;
+        const nx = Nn[o], ny = Nn[o + 1], nz = Nn[o + 2];
+        const nx1 = cyw * nx + syw * nz, nz1 = -syw * nx + cyw * nz;
+        const nz2 = sp * ny + cp * nz1;
+        if (nz2 < -0.08) continue;                       // faces away
+        const x = P[o], y = P[o + 1] - Y0, z = P[o + 2];
+        const x1 = cyw * x + syw * z, z1 = -syw * x + cyw * z;
+        const y2 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+        const f = (focal / (camZ - z2)) * S;
+        const c = Math.floor((cx + x1 * f) / cw);
+        const r = Math.floor((cy - y2 * f) / ch);
+        if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+        const i = r * cols + c;
+        if (z2 <= zbuf[i]) continue;
+        zbuf[i] = z2;
+        const ny2 = cp * ny - sp * nz1;
+        const lam = Math.max(0, nx1 * L[0] + ny2 * L[1] + nz2 * L[2]);
+        const rim = Math.pow(1 - Math.max(0, nz2), 3);
+        let I = 0.03 + 0.9 * Math.pow(lam, 1.35) + rim * 0.16;
+        // The head is what the machine came for; the body thins out below it.
+        const py = P[o + 1];
+        if (py < -0.2) I *= 0.4 + 0.6 * Math.max(0, (py - cloud.bottom) / (-0.2 - cloud.bottom));
+        let fr = 0;
+        if (acquiring && reveal - rg < 0.025) fr = 1;    // just measured
+        else if (sweep > -1 && Math.abs(rg - sweep) < 0.012) { I += 0.55; fr = 2; }
+        shade[i] = I;
+        smooth[i] = I;
+        fresh[i] = fr;
+      }
 
-      const ro = [0, 0, 0], rd = [0, 0, 0], q = [0, 0, 0], n = [0, 0, 0];
-      const r0 = Math.max(0, Math.floor((cy - 1.35 * S) / ch));
-      const r1 = Math.min(rows - 1, Math.ceil((cy + 1.35 * S) / ch));
-      const c0 = Math.max(0, Math.floor((cx - 1.35 * S) / cw));
-      const c1 = Math.min(cols - 1, Math.ceil((cx + 1.35 * S) / cw));
-      toObj(0, 0, camZ, ro);
-
-      for (let r = r0; r <= r1; r++) {
-        for (let c = c0; c <= c1; c++) {
+      // One cell sees several points, each with its own sampled normal; the
+      // raw reading flickers between glyphs. Average each cell with its
+      // filled neighbours so the ramp reads as surface, not noise.
+      for (let r = 1; r < rows - 1; r++) {
+        for (let c = 1; c < cols - 1; c++) {
           const i = r * cols + c;
-          if (seed[i] > reveal) continue;                // it arrives cell by cell
-          const sx = ((c + 0.5) * cw - cx) / S;
-          const sy = -((r + 0.5) * ch - cy) / S;
-          if (sx * sx + sy * sy > 1.7) continue;
-          const len = Math.hypot(sx, sy, focal);
-          toObj(sx / len, sy / len, -focal / len, rd);
-          let dist = camZ - 1.4, hit = false;
-          for (let s = 0; s < 44; s++) {
-            const x = ro[0] + rd[0] * dist, y = ro[1] + rd[1] * dist, z = ro[2] + rd[2] * dist;
-            const h = lensSDF(x, y, z, mat);
-            if (h < 0.002) { hit = true; q[0] = x; q[1] = y; q[2] = z; break; }
-            dist += h;
-            if (dist > camZ + 1.8) break;
-          }
-          if (!hit) continue;
-          lensSDF(q[0], q[1], q[2], mat);
-          const m = mat[0];
-          const e = 0.003;
-          const nx = lensSDF(q[0] + e, q[1], q[2], mat) - lensSDF(q[0] - e, q[1], q[2], mat);
-          const ny = lensSDF(q[0], q[1] + e, q[2], mat) - lensSDF(q[0], q[1] - e, q[2], mat);
-          const nz = lensSDF(q[0], q[1], q[2] + e, mat) - lensSDF(q[0], q[1], q[2] - e, mat);
-          const nl = Math.hypot(nx, ny, nz) || 1;
-          toWorld(nx / nl, ny / nl, nz / nl, n);
-          const lam = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
-          const rdot = 2 * n[2];
-          const rx = rdot * n[0], ry = rdot * n[1], rz = rdot * n[2] - 1;
-          const rl = Math.max(0, rx * L[0] + ry * L[1] + rz * L[2]);
-          const spec = Math.pow(rl, 18);
-
-          let I: number;
-          if (m === 3) {
-            // Glass: nearly black, carrying only what it reflects — a hard
-            // highlight, a soft window, and coatings that turn with the lens.
-            const rho = Math.hypot(q[0], q[1]);
-            const coat = Math.max(0, Math.sin(rho * 30 - spin * 2.4)) * 0.2 * (0.4 + 0.6 * rho / 0.46);
-            const window_ = Math.pow(rl, 4) * 0.35;
-            I = coat + window_ + spec * 1.6;
-          } else {
-            // Metal, lit hard from one side. The front ring is knurled, which
-            // is what makes the spin visible: the ridges travel round it.
-            let knurl = 1;
-            if (m === 1) {
-              const a = Math.atan2(q[1], q[0]);
-              knurl = 0.5 + 0.5 * Math.sin(a * 36 + spin * 4);
+          if (zbuf[i] <= -9) continue;
+          let sum = shade[i] * 2, w = 2;
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+              const j = i + dr * cols + dc;
+              if (j === i || zbuf[j] <= -9 || Math.abs(zbuf[j] - zbuf[i]) > 0.12) continue;
+              sum += shade[j]; w++;
             }
-            I = (0.02 + 0.98 * Math.pow(lam, 1.25)) * (0.6 + 0.4 * knurl) + spec * 0.8;
           }
-          // Below this there is no glyph at all. Empty cells are what give the
-          // object a silhouette and its darks somewhere to be.
-          if (I < 0.07) continue;
-          I = clamp01(I);
-          const gi = Math.min(RAMP.length - 1, Math.max(1, Math.round(Math.pow(I, 0.8) * (RAMP.length - 1))));
-          glyph[i] = RAMP.charCodeAt(gi);
-          tone[i] = I > 0.6 ? 3 : I > 0.25 ? 2 : 1;
+          smooth[i] = sum / w;
         }
       }
-    };
+      shade.set(smooth);
 
+      const tick = Math.floor(t / 70);
+      for (let i = 0; i < A.N; i++) {
+        if (zbuf[i] > -9) {
+          ghost[i] = Math.max(ghost[i] * 0.9, 0.6);
+          const I = clamp01(shade[i]);
+          if (fresh[i] === 1) {
+            glyph[i] = NOISE.charCodeAt(hash(i, tick) % NOISE.length);
+            tone[i] = 3;
+            continue;
+          }
+          if (fresh[i] === 2) { glyph[i] = 61; /* = */ tone[i] = 3; continue; }
+          if (I < 0.06) { glyph[i] = 46; tone[i] = 1; continue; }
+          const gi = Math.min(SUBJECT.length - 1, Math.max(1, Math.round(Math.pow(I, 0.85) * (SUBJECT.length - 1))));
+          glyph[i] = SUBJECT.charCodeAt(gi);
+          tone[i] = I > 0.62 ? 3 : I > 0.28 ? 2 : 1;
+        } else {
+          // The afterimage: where the figure just was, a dot for a moment.
+          const g = (ghost[i] *= 0.9);
+          if (g > 0.14 && !reducedMotion) { glyph[i] = g > 0.3 ? 58 : 46; tone[i] = 1; }
+        }
+      }
+
+      // The axis it turns on, dotted above the head and below the base.
+      const ac = Math.floor(cx / cw);
+      const headR = Math.floor((cy - (cloud.top - Y0) * S) / ch) - 2;
+      const baseR = Math.ceil((cy - (cloud.bottom - Y0) * S) / ch) + 2;
+      for (let r = 0; r < rows; r += 2) {
+        if (r > headR && r < baseR) continue;
+        const i = r * cols + ac;
+        if (!tone[i]) { glyph[i] = 58; tone[i] = 1; }
+      }
+      // The turntable: a ring under the base, its ticks travelling with it.
+      if (reveal > 0.95) {
+        for (let a = 0; a < 144; a++) {
+          const th = (a / 144) * Math.PI * 2;
+          const x = Math.sin(th) * 0.98, z = Math.cos(th) * 0.98, y = cloud.bottom - 0.03 - Y0;
+          const x1 = cyw * x + syw * z, z1 = -syw * x + cyw * z;
+          const y2 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+          const f = (focal / (camZ - z2)) * S;
+          const c = Math.floor((cx + x1 * f) / cw), r = Math.floor((cy - y2 * f) / ch);
+          if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+          const i = r * cols + c;
+          if (zbuf[i] > -9 && zbuf[i] > z2) continue;   // behind the figure
+          const tickMark = a % 12 === 0;
+          glyph[i] = tickMark ? 124 /* | */ : 46;
+          tone[i] = tickMark ? 2 : 1;
+        }
+      }
+      // While it is acquired, the scan plane is drawn across the screen.
+      if (acquiring && reveal > 0) {
+        const y = cloud.top - reveal * (cloud.top - cloud.bottom) - Y0;
+        const r = Math.floor((cy - y * S) / ch);
+        if (r >= 0 && r < rows) {
+          for (let c = 0; c < cols; c++) {
+            const i = r * cols + c;
+            if (!tone[i] && (c & 1) === 0) { glyph[i] = 45; tone[i] = 1; }
+          }
+        }
+      }
+      // Fixed points on the face, marked only while the face is toward us.
+      const facing = cyw * cp;
+      if (!acquiring && facing > 0.6) {
+        const m = cloud.marks;
+        for (let o = 0; o < m.length; o += 3) {
+          const x = m[o], y = m[o + 1] - Y0, z = m[o + 2];
+          const x1 = cyw * x + syw * z, z1 = -syw * x + cyw * z;
+          const y2 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+          const f = (focal / (camZ - z2)) * S;
+          const c = Math.floor((cx + x1 * f) / cw), r = Math.floor((cy - y2 * f) / ch);
+          if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+          glyph[r * cols + c] = 43; /* + */ tone[r * cols + c] = 3;
+        }
+      }
+      if (meta.current) {
+        const deg = Math.round(((((pose.yaw * 180) / Math.PI) % 360) + 360) % 360);
+        meta.current.textContent = acquiring
+          ? `SCANNING ${String(Math.floor(reveal * 100)).padStart(2, "0")}%`
+          : `${count.toLocaleString("en-US").replace(/,/g, " ")} POINTS  ${String(deg).padStart(3, "0")}°`;
+      }
+    };
     if (!startRef.current) {
       startRef.current = performance.now();
       canvas.dataset.start = String(Math.round(startRef.current));
@@ -502,7 +561,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
 
       if (sinceTap < 0 || reducedMotion) {
         // ── LENS ──────────────────────────────────────────────────────
-        renderLens(t, reducedMotion ? 1 : easeInOut(span(t, T.lensIn, T.lensInEnd)));
+        renderSubject(t, reducedMotion ? 1 : span(t, T.scanIn, T.scanEnd));
         A.draw();
         canvas.style.opacity = "1";
         return;
@@ -515,7 +574,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
         const nm = easeInOut(span(ts, T.name, T.nameEnd));
         const tick = Math.floor(ts / 50);
         if (dis < 1) {
-          renderLens(t, 1);
+          renderSubject(t, 1);
           for (let i = 0; i < A.N; i++) {
             if (!A.tone[i]) continue;
             if (A.seed[i] < dis * 1.15) { A.tone[i] = 0; continue; }
@@ -612,7 +671,7 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
     const { x, y } = local(e);
     p.down = false;
     if (e.pointerType !== "mouse") p.active = false;
-    // A tap enters; a drag only turns the lens.
+    // A tap enters; a drag only turns the figure.
     if (Math.hypot(x - p.downX, y - p.downY) < 14) enter();
   };
 
@@ -639,6 +698,8 @@ export function Intro({ width, height, cell, video, reducedMotion, onBegin, onEn
         </span>
         <span ref={clockRef} style={S.clock} aria-hidden="true">00:00:00:00</span>
       </div>
+
+      <span ref={metaRef} style={{ ...S.meta, opacity: leaving ? 0 : 1 }} aria-hidden="true" />
 
       <p style={{ ...S.line, opacity: !leaving && ready ? 1 : 0 }}>
         what a machine keeps when it looks at you.
@@ -713,6 +774,12 @@ const S: Record<string, React.CSSProperties> = {
   prompt: {
     background: "none", border: 0, padding: "14px 0", margin: "-14px 0", minHeight: 44,
     cursor: "pointer", font: `500 10px/1 ${MONO}`, letterSpacing: "0.22em", color: "#f2f2ee",
+  },
+  meta: {
+    position: "absolute", left: INSET_X, top: "calc(40px + env(safe-area-inset-top))",
+    font: `400 10px/1 ${MONO}`, letterSpacing: "0.16em", color: "#7a7a73",
+    fontVariantNumeric: "tabular-nums", whiteSpace: "pre", pointerEvents: "none",
+    transition: "opacity 240ms linear",
   },
   hint: { font: `400 10px/1 ${MONO}`, letterSpacing: "0.22em", color: "#55554f" },
 };

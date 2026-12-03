@@ -11,7 +11,7 @@ import { EchoLayerSource } from "./echo";
 import { EchoCompositionSource, type EchoComposition } from "./echo2";
 import { SectionSource } from "./section";
 import { NumeralSource } from "./numeral";
-import { SOLID, RIND, HATCH, DUST, SHARD, LAYER_GREY } from "./materials";
+import { SOLID, RIND, HATCH, DUST, SHARD, SCENE, LAYER_GREY } from "./materials";
 
 /**
  * The six machine perceptions, as the browser mounts them.
@@ -96,13 +96,22 @@ function reader(c: Compositor, video: () => HTMLVideoElement | null): FrameReade
  * then reads as what it is — a selection made from a scene you can see —
  * rather than as noise. It is still only glyphs, still black and white.
  */
+/**
+ * STRATA's change gate. Admitting the strongest sixth of the frame every
+ * frame filed most of a hand-held shot as "recent" within half a second, and
+ * the section became a wall. A narrower share keeps the bands to what moved.
+ */
+const STRATA_GATE = { keep: 0.06, gate: 0.13 };
+
 export const SCENE_LAYER: EngineLayer = {
   key: "scene",
   cell: 7,
-  ramp: MEDIA_RAMP,
-  color: "#5e5e58",
+  ramp: SCENE,
+  color: "#55554f",
   setup(c, video) {
-    c.add(new MediaSource("scene", video, { edgeBoost: 0.4, gamma: 1.25, floor: 0.09, ...frame() }));
+    // Tone, not edges: edges are what the perceptions draw, so the scene
+    // keeps none of its own and cannot be mistaken for one.
+    c.add(new MediaSource("scene", video, { edgeBoost: 0.12, gamma: 1.1, floor: 0.1, ...frame() }));
     return () => {};
   },
 };
@@ -118,7 +127,7 @@ export const ENGINES: Engine[] = [
       {
         key: "trace",
         cell: 9,
-        ramp: MEDIA_RAMP,
+        ramp: TRACE_RAMP_EDGE,
         historyMs: 900,
         historyDiffusion: 0.13,
         historyFloor: 0.06,
@@ -130,7 +139,7 @@ export const ENGINES: Engine[] = [
           // light street filled every cell and the field was a wall; with the
           // old high floor and little edge weight it fell apart into fragments.
           c.add(new MediaSource("m", video, {
-            edgeBoost: 0.62, gamma: 1.5, floor: 0.22, ...frame(),
+            edgeBoost: 0.9, gamma: 1.7, floor: 0.4, ...frame(),
           }));
           return (v) => { c.historyMs = v; };
         },
@@ -245,7 +254,7 @@ export const ENGINES: Engine[] = [
         color: LAYER_GREY[2],
         setup(c, video) {
           const rd = reader(c, video);
-          const s = new SectionSource("s2", rd, { band: "old", minAge: 15, maxAge: 60, survival: 0.34 });
+          const s = new SectionSource("s2", rd, { band: "old", minAge: 15, maxAge: 60, survival: 0.22, ...STRATA_GATE });
           c.add(s);
           return (v) => s.configure({ minAge: Math.round(15 * v), maxAge: Math.round(60 * v) });
         },
@@ -257,19 +266,19 @@ export const ENGINES: Engine[] = [
         color: LAYER_GREY[1],
         setup(c, video) {
           const rd = reader(c, video);
-          const s = new SectionSource("s1", rd, { band: "recent", minAge: 3, maxAge: 14, pitch: 2 });
+          const s = new SectionSource("s1", rd, { band: "recent", minAge: 3, maxAge: 10, pitch: 2, ...STRATA_GATE });
           c.add(s);
-          return (v) => s.configure({ minAge: Math.max(1, Math.round(3 * v)), maxAge: Math.round(14 * v) });
+          return (v) => s.configure({ minAge: Math.max(1, Math.round(3 * v)), maxAge: Math.round(10 * v) });
         },
       },
       {
         key: "now",
         cell: 9,
-        ramp: SOLID,
+        ramp: RIND,
         color: LAYER_GREY[0],
         setup(c, video) {
           const rd = reader(c, video);
-          const s = new SectionSource("s0", rd, { band: "now", minAge: 0, maxAge: 2 });
+          const s = new SectionSource("s0", rd, { band: "now", minAge: 0, maxAge: 2, ...STRATA_GATE });
           c.add(s);
           return (v) => s.configure({ maxAge: Math.max(1, Math.round(2 * v)) });
         },
