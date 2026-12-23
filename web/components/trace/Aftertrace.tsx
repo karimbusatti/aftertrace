@@ -221,6 +221,7 @@ export function Aftertrace(): JSX.Element {
         form?.draw(grid, cols, rows, { at: 5.0 + drift, span: slim ? 8.4 : 7.2, turn, wind: 3.7 + (still ? 0 : 1.5 * Math.sin(time * 0.23)), wide: Math.min(cols * 0.45, (H * 0.56) / cw) * breath, thick: 1.05, grow: still ? 1 : clamp((t - 0.1) / 3), time });
         void ch;
       };
+      s.warm();
       if (at === "page" || at === "yours") { s.scene = WATCH; pile = false; }
     };
 

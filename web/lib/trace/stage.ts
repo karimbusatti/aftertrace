@@ -598,6 +598,14 @@ export class Stage {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  /** Draw once with everything, unseen, so that nothing is prepared in the middle of a movement. */
+  warm(): void {
+    const { scene, gl } = this, px = new Uint8Array(4);
+    this.remember();
+    for (const k of [WATCH, NAME]) { this.scene = k; this.compute(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+    this.scene = scene; this.frame(0);
+  }
+
   frame(dt: number): void {
     const gl = this.gl; if (!this.cols || gl.isContextLost()) return;
     this.clock += dt; this.turned = Math.min(1, this.turned + dt / 0.5);
