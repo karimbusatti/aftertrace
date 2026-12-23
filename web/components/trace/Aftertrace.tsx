@@ -360,7 +360,7 @@ export function Aftertrace(): JSX.Element {
     if (cam.current.url) { v.loop = false; v.currentTime = 0; v.onended = () => finish.current(); void v.play(); most = Math.min(LONGEST.clip, v.duration || LONGEST.clip); }
     rec.current = { r, from: performance.now(), most }; setRecording("on");
   }, []);
-  const record = useCallback(() => { setTold(""); if (from === "clip") { void start(); return; } setCount(3); setRecording("count"); }, [from, start]);
+  const record = useCallback(() => { setTold(""); Recorder.prepare(canvas.current!); if (from === "clip") { void start(); return; } setCount(3); setRecording("count"); }, [from, start]);
   useEffect(() => {
     if (recording !== "count") return;
     const id = window.setTimeout(() => { if (count > 1) setCount(count - 1); else void start(); }, 800);

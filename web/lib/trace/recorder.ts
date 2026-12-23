@@ -10,20 +10,35 @@ import { ArrayBufferTarget, Muxer } from "mp4-muxer";
 
 const LONG_EDGE = 1920;
 const FPS = 30;
-const CODECS = ["avc1.640033", "avc1.4d0033", "avc1.640032", "avc1.42002a", "avc1.420028"];
+const RATE = 14_000_000;
+/** High is smaller for the same look. Baseline is the one that always works. */
+const CODECS = ["avc1.640033", "avc1.420033", "avc1.42002a", "avc1.420028"];
 
 const within = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error("the encoder did not answer")), ms))]);
 
-/** Saying it can is not the same as doing it: some take every frame and give nothing back. */
+/**
+ * Saying it can is not the same as doing it. Safari takes High, gives back four
+ * frames, and on a longer video gives back nothing at all, so ask for eight.
+ */
 async function encodes(config: VideoEncoderConfig): Promise<boolean> {
+  if (!(await VideoEncoder.isConfigSupported(config).then((r) => !!r.supported, () => false))) return false;
   let out = 0, bad = false; const e = new VideoEncoder({ output: () => { out++; }, error: () => { bad = true; } });
   try {
-    const cv = document.createElement("canvas"); cv.width = config.width; cv.height = config.height; cv.getContext("2d")!.fillRect(0, 0, 1, 1);
+    const cv = document.createElement("canvas"), c = cv.getContext("2d")!; cv.width = config.width; cv.height = config.height;
     e.configure(config);
-    const f = new VideoFrame(cv, { timestamp: 0 }); e.encode(f, { keyFrame: true }); f.close();
-    await within(e.flush(), 900); return out > 0 && !bad;
+    for (let i = 0; i < 8; i++) { c.fillStyle = i % 2 ? "#fff" : "#000"; c.fillRect(i * 9, 0, 90, 90); const f = new VideoFrame(cv, { timestamp: (i * 1e6) / FPS }); e.encode(f, { keyFrame: i === 0 }); f.close(); }
+    await within(e.flush(), 700); return out === 8 && !bad;
   } catch { return false; } finally { try { e.close(); } catch {} }
 }
+const settingsFor = (width: number, height: number, codec: string): VideoEncoderConfig => ({ codec, width, height, bitrate: RATE, framerate: FPS, latencyMode: "quality" });
+const known = new Map<string, Promise<string | null>>();
+/** The best setting this browser really encodes at this size. Asked once. */
+function codecFor(width: number, height: number): Promise<string | null> {
+  const key = `${width}x${height}`; let p = known.get(key);
+  if (!p) known.set(key, (p = (async () => { if (typeof VideoEncoder !== "undefined") for (const c of CODECS) if (await encodes(settingsFor(width, height, c))) return c; return null; })()));
+  return p;
+}
+const sizeOf = (src: HTMLCanvasElement): [number, number] => { const k = Math.min(1, LONG_EDGE / Math.max(src.width, src.height)); return [Math.round((src.width * k) / 2) * 2, Math.round((src.height * k) / 2) * 2]; };
 
 export interface Take { blob: Blob; url: string; ext: string; seconds: number; width: number; height: number }
 
@@ -38,32 +53,24 @@ export class Recorder {
   private failed: Error | null = null;
 
   constructor(private src: HTMLCanvasElement) {
-    const k = Math.min(1, LONG_EDGE / Math.max(src.width, src.height));
-    this.cv.width = Math.round((src.width * k) / 2) * 2;
-    this.cv.height = Math.round((src.height * k) / 2) * 2;
+    [this.cv.width, this.cv.height] = sizeOf(src);
   }
+
+  /** Find out how to record while there is still time, so pressing it starts it. */
+  static prepare(src: HTMLCanvasElement): void { void codecFor(...sizeOf(src)); }
 
   async start(): Promise<void> {
     const { width, height } = this.cv;
-    const base = { width, height, bitrate: 14_000_000, framerate: FPS, latencyMode: "quality" as const };
-    if (typeof VideoEncoder !== "undefined") {
-      for (const codec of CODECS) {
-        const ok = await VideoEncoder.isConfigSupported({ ...base, codec }).then((r) => !!r.supported, () => false);
-        if (!ok) continue;
-        if (!(await encodes({ ...base, codec }))) break;
-        this.mux = new Muxer({ target: new ArrayBufferTarget(), video: { codec: "avc", width, height }, fastStart: "in-memory", firstTimestampBehavior: "offset" });
-        this.enc = new VideoEncoder({
-          output: (chunk, meta) => this.mux!.addVideoChunk(chunk, meta),
-          error: (e) => { this.failed = e; },
-        });
-        this.enc.configure({ ...base, codec });
-        break;
-      }
+    const codec = await codecFor(width, height);
+    if (codec) {
+      this.mux = new Muxer({ target: new ArrayBufferTarget(), video: { codec: "avc", width, height }, fastStart: "in-memory", firstTimestampBehavior: "offset" });
+      this.enc = new VideoEncoder({ output: (chunk, meta) => this.mux!.addVideoChunk(chunk, meta), error: (e) => { this.failed = e; } });
+      this.enc.configure(settingsFor(width, height, codec));
     }
     if (!this.enc) {
       if (typeof MediaRecorder === "undefined") throw new Error("this browser cannot record video");
       const type = ["video/mp4", "video/webm;codecs=vp9", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t));
-      this.media = new MediaRecorder(this.cv.captureStream(FPS), { mimeType: type, videoBitsPerSecond: 14_000_000 });
+      this.media = new MediaRecorder(this.cv.captureStream(FPS), { mimeType: type, videoBitsPerSecond: RATE });
       this.media.ondataavailable = (e) => { if (e.data.size) this.chunks.push(e.data); };
       this.media.start(500);
     }
