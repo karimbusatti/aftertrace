@@ -1,12 +1,11 @@
 {
   "name": "Aftertrace",
   "short_name": "Aftertrace",
-  "description": "Turn your clips into glitch-art visuals. See what cameras see about you.",
+  "description": "See what cameras see. Eight ways of looking at the people in a video, on your own camera or clip.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#050505",
   "theme_color": "#050505",
-  "orientation": "portrait",
   "icons": [
     {
       "src": "/icons/icon-192.png",

@@ -27,6 +27,8 @@ const human = Newsreader({
   weight: ["400"],
   variable: "--font-human",
   display: "swap",
+  // Only the benches use it, so the homepage should not wait for it.
+  preload: false,
 });
 const grotesk = Archivo({
   subsets: ["latin"],

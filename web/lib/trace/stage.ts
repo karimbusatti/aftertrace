@@ -1,0 +1,629 @@
+/**
+ * THE STAGE.
+ *
+ * One grid of characters, looking at people. It never draws the video: what
+ * comes in is brightness and where the people are, kept for two seconds, and
+ * what goes out is characters.
+ *
+ *   SENSE  one more layer of memory: brightness, and person or not
+ *   STATE  what persists: where somebody was, which way they moved, what held
+ *   LOOK   one character per cell. Each tracked box can have its own effect
+ *   INK    draws the characters, and the lines round whoever is being followed
+ *
+ * Between two scenes the characters are let go on the CPU, fall, lie in a
+ * heap and are picked up again as whatever comes next, so there is never a cut.
+ */
+
+const TONES = [" ", ".`", "-',:", "_;~^", "=+*<>", "!|/()", "?7LJ[]", "TYVFC1", "ZX3P24", "5KEUOA", "69SDGH", "#WMN8&"];
+const N = TONES.length;
+const FIRST = TONES.join("");
+const GLYPHS = FIRST + Array.from("0123456789\\@abcdefghijklmnopqrstuvwxyz").filter((c) => !FIRST.includes(c)).join("");
+const G = (c: string) => Math.max(0, GLYPHS.indexOf(c));
+const STARTS = TONES.map((_, k) => TONES.slice(0, k).join("").length);
+/** The character for a tone, 0 to 1, as the shader would choose it. */
+export const character = (tone: number, seed: number): number => {
+  const k = Math.min(N - 1, Math.max(1, Math.floor(Math.pow(tone, 0.86) * (N - 1) + 0.5 + (seed - 0.5) * 0.5)));
+  return STARTS[k] + (Math.floor(seed * 17 * 7) % TONES[k].length);
+};
+const f1 = (v: number) => v.toFixed(1);
+
+export const NOTHING = 0, NAME = 1, WATCH = 2, FORM = 3;
+export const FAINT = -1;
+const SIDE = 256, DEPTH = 64, STEP = 1 / 30, BOXES = 8;
+
+const HEAD = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DArray;
+`;
+const QUAD = `${HEAD}void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
+
+const SENSE = `${HEAD}
+uniform sampler2D uVideo, uMask; uniform float uPacked, uWhole;
+out vec4 o;
+vec2 film(vec2 uv) {
+  if (uPacked > 0.5) { float x = clamp(uv.x, 0.002, 0.998) * 0.5; return vec2(texture(uVideo, vec2(x, uv.y)).g, texture(uVideo, vec2(x + 0.5, uv.y)).g); }
+  return vec2(dot(texture(uVideo, uv).rgb, vec3(0.299, 0.587, 0.114)), max(uWhole, texture(uMask, uv).r));
+}
+void main() {
+  vec2 s = vec2(0.0);
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) s += film((gl_FragCoord.xy + (vec2(float(i), float(j)) - 0.5) * 0.5) / ${f1(SIDE)});
+  o = vec4(s / 4.0, 0.0, 1.0);
+}`;
+
+const MEMORY = `
+uniform sampler2DArray uHist; uniform int uHead;
+vec2 past(vec2 uv, int age) {
+  if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return vec2(0.0);
+  int k = uHead - clamp(age, 0, ${DEPTH - 2});
+  return texture(uHist, vec3(uv, float(k < 0 ? k + ${DEPTH} : k))).rg;
+}`;
+
+const STATE = `${HEAD}${MEMORY}
+uniform sampler2D uS0, uS1; uniform float uFade;
+layout(location = 0) out vec4 s0;   // presence, last tone, motion, direction
+layout(location = 1) out vec4 s1;   // how long a point has held, how strong it is
+const float T = 1.0 / ${f1(SIDE)};
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy); vec2 uv = gl_FragCoord.xy * T;
+  vec4 a = texelFetch(uS0, c, 0), b = texelFetch(uS1, c, 0);
+  vec2 now = past(uv, 0);
+  float here = step(0.5, now.y);
+  // Lucas-Kanade over a small window: which way did this patch actually go?
+  float xx = 0.0, yy = 0.0, xy = 0.0, xt = 0.0, yt = 0.0;
+  if (now.y > 0.2) for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+    vec2 q = uv + vec2(float(i), float(j)) * T * 1.5;
+    float gx = (past(q + vec2(T, 0.0), 1).x - past(q - vec2(T, 0.0), 1).x) * 0.5;
+    float gy = (past(q + vec2(0.0, T), 1).x - past(q - vec2(0.0, T), 1).x) * 0.5;
+    float gt = past(q, 0).x - past(q, 3).x;
+    xx += gx * gx; yy += gy * gy; xy += gx * gy; xt += gx * gt; yt += gy * gt;
+  }
+  float det = xx * yy - xy * xy + 1e-6;
+  vec2 v = vec2(xy * yt - yy * xt, xy * xt - xx * yt) / det;
+  float m = clamp(length(v) / 3.0, 0.0, 1.0) * smoothstep(0.0008, 0.006, xx + yy) * here;
+  float keep = max(0.0, a.b * 0.94 - 0.006);
+  float dir = m > keep * 0.8 && m > 0.03 ? atan(v.y, v.x) / 6.2831853 + 0.5 : a.a;
+  float gx = past(uv + vec2(T * 2.0, 0.0), 0).x - past(uv - vec2(T * 2.0, 0.0), 0).x;
+  float gy = past(uv + vec2(0.0, T * 2.0), 0).x - past(uv - vec2(0.0, T * 2.0), 0).x;
+  float corner = min(abs(gx), abs(gy)) * here;
+  s0 = vec4(here > 0.5 ? 1.0 : max(0.0, a.r - uFade), here > 0.5 ? now.x : a.g, max(m, keep), dir);
+  s1 = vec4(corner > 0.02 ? min(1.0, b.r + 1.0 / 255.0) : max(0.0, b.r - 6.0 / 255.0), min(1.0, corner * 5.0), 0.0, 1.0);
+}`;
+
+const PLACE = `
+uniform vec4 uRect; uniform vec2 uView, uPan; uniform float uDolly, uMirror;
+vec2 place(vec2 px) { vec2 c = uView * 0.5; vec2 uv = ((px - c) / uDolly + c + uPan - uRect.xy) / uRect.zw; if (uMirror > 0.5) uv.x = 1.0 - uv.x; return uv; }`;
+
+const LOOK = `${HEAD}${MEMORY}${PLACE}
+uniform sampler2D uS0, uS1, uWord, uCaption;
+uniform vec2 uCell; uniform float uTime;
+uniform int uScene, uFrom[${N}], uCount[${N}];
+uniform vec4 uQuiet[2];                    // where the words are; characters keep out
+uniform float uScan;                       // css px; nothing has been seen below it yet
+uniform vec4 uZoom;                        // the way in: focus px, scale, how far the street shows
+uniform int uLookA, uLookB; uniform float uTurn, uSplit;   // the effect everybody is under, and where on the page it changes
+uniform int uBoxes, uBoxLook[${BOXES}], uBoxId[${BOXES}]; uniform vec4 uBox[${BOXES}];
+uniform float uAlter[8], uDim;
+out vec4 o;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+vec2 D;                                    // one cell, in footage
+
+/** A body, lit from the left and rounded by its own outline. 0 is nobody. */
+float lit(vec2 uv, int age) {
+  vec2 h = past(uv, age);
+  if (h.y < 0.5) return 0.0;
+  float sum = 0.0, n = 0.0; vec2 g = vec2(0.0);
+  for (int i = 0; i < 10; i++) {
+    float a = float(i) * 0.6283, r = i % 2 == 0 ? 0.017 : 0.033; vec2 d = vec2(cos(a), sin(a)), q = past(uv + d * r, age);
+    sum += q.x * q.y; n += q.y; g += d * q.y;
+  }
+  g /= 10.0; if (uMirror > 0.5) g.x = -g.x;
+  float t = pow(clamp((h.x - 0.05) / 0.62, 0.0, 1.0), 0.62), apart = n > 0.5 ? h.x - sum / n : 0.0, side = dot(g, vec2(0.876, 0.482)) * 1.35;
+  return clamp((0.06 + 0.74 * t) * (1.0 + side) + apart * 3.2 + 0.10 * side, 0.04, 1.0);
+}
+
+// Each answers: what kind (1 a tone, 2 a certain character), which, how much ink.
+const vec3 NONE = vec3(0.0);
+vec3 tone(float t) { return vec3(1.0, t, 0.40 + 0.60 * smoothstep(0.02, 0.55, t)); }
+vec3 faint(vec2 uv) { float t = lit(uv, 0); return t > 0.0 ? mix(tone(t), vec3(1.0, 0.04 + 0.26 * t, 0.40 + 0.24 * t), uDim) : NONE; }
+
+vec3 trace(vec2 uv, ivec2 c) {
+  float t = lit(uv, 0); if (t > 0.0) return tone(t);
+  // What is left fades evenly, so lines of equal age are the outlines you had.
+  float left = texture(uS0, uv).r; if (left <= 0.02) return NONE;
+  float ring = fract(left * 7.0), edge = smoothstep(0.0, 0.12, ring) * smoothstep(0.52, 0.34, ring);
+  if (edge > 0.4) return vec3(1.0, 0.10 + 0.52 * left * left, 0.34 + 0.66 * left);
+  return hash(vec2(c)) < left * 0.30 ? vec3(1.0, 0.04, 0.42) : NONE;
+}
+vec3 blob(vec2 uv) {
+  float d = 0.0, n = 0.0, l = 0.0, r = uAlter[1];
+  for (int j = -4; j <= 4; j++) for (int i = -4; i <= 4; i++) { float w = exp(-float(i * i + j * j) / 9.0); vec2 h = past(uv + vec2(float(i), float(j)) * 0.0085 * r, 0); d += h.y * w; l += h.x * h.y * w; n += w; }
+  l /= max(d, 0.01); d /= n;
+  if (d < 0.04) return NONE;
+  // Height: how deep inside a body, and how light it is there. Drawn as a map.
+  float ring = fract(d * 3.2 + l * 7.5 - uTime * 0.30), line = smoothstep(0.0, 0.14, ring) * smoothstep(0.50, 0.32, ring);
+  if (d < 0.42) return line > 0.4 ? vec3(2.0, ${f1(G("."))}, 0.3 + d) : NONE;
+  return line > 0.4 ? tone(0.45 + 0.55 * d) : vec3(1.0, 0.10, 0.4);
+}
+vec3 flow(vec2 uv, ivec2 c) {
+  vec4 s = texture(uS0, uv); float t = lit(uv, 0); if (t <= 0.0) return NONE;
+  if (s.b > uAlter[2]) {
+    float a = (s.a - 0.5) * 8.0; if (uMirror > 0.5) a = 4.0 - a;
+    int k = int(mod(floor(a + 0.5) + 8.0, 8.0)); float strong = smoothstep(uAlter[2], 0.55, s.b), turn = a * 0.7853982;
+    // Streaks, running the way the body runs and as fast.
+    vec2 dir = vec2(cos(turn), sin(turn)), q = (vec2(c) + 0.5) * uCell; float across = floor(dot(q, vec2(-dir.y, dir.x)) / 9.0);
+    float run = fract((dot(q, dir) / (46.0 + 40.0 * hash(vec2(across, 3.0)))) - uTime * (0.7 + 1.5 * strong) + hash(vec2(across, 7.0)));
+    float g = strong > 0.4 ? (k == 0 ? ${f1(G(">"))} : k == 4 ? ${f1(G("<"))} : k == 2 ? ${f1(G("v"))} : k == 6 ? ${f1(G("^"))} : k == 1 || k == 5 ? ${f1(G("\\"))} : ${f1(G("/"))})
+                           : (k == 0 || k == 4 ? ${f1(G("-"))} : k == 2 || k == 6 ? ${f1(G("|"))} : k == 1 || k == 5 ? ${f1(G("\\"))} : ${f1(G("/"))});
+    float head = smoothstep(0.25, 1.0, run);
+    return run < 0.25 ? vec3(1.0, 0.05, 0.35) : vec3(2.0, g, clamp((0.30 + 0.70 * head) * (0.62 + 0.65 * t), 0.1, 1.0));
+  }
+  return vec3(1.0, 0.04 + 0.12 * t, 0.42);
+}
+vec3 strata(vec2 uv, ivec2 c) {
+  float y = float(c.y) * uCell.y / uView.y, bend = 0.5 + 0.5 * sin(y * 15.0 - uTime * 0.8);
+  float t = lit(uv, int(bend * ${f1(DEPTH - 4)} * uAlter[3])); return t > 0.0 ? tone(t) : NONE;
+}
+bool peak(vec2 uv, out vec4 s) {
+  s = texture(uS1, uv); if (s.g < uAlter[4]) return false;
+  for (int j = -2; j <= 2; j++) for (int i = -4; i <= 4; i++) { if (i == 0 && j == 0) continue; float v = texture(uS1, uv + vec2(float(i), float(j)) * D).g; if (v > s.g || (v == s.g && (j < 0 || (j == 0 && i < 0)))) return false; }
+  return true;
+}
+vec3 feature(vec2 uv) {
+  vec4 s; int d[10] = int[10](${Array.from("0123456789").map(G).join(",")});
+  // [2] is a point it has held for two seconds. A cross is one it has only just found.
+  if (peak(uv, s)) { int k = int(min(9.0, floor(s.r * 255.0 / 30.0))); return vec3(2.0, k > 0 ? float(d[k]) : ${f1(G("+"))}, 1.0); }
+  if (peak(uv - vec2(D.x, 0.0), s) && s.r > 0.118) return vec3(2.0, ${f1(G("]"))}, 0.9);
+  if (peak(uv + vec2(D.x, 0.0), s) && s.r > 0.118) return vec3(2.0, ${f1(G("["))}, 0.9);
+  float t = lit(uv, 0); if (t <= 0.0) return NONE;
+  float e = 0.0; for (int i = 0; i < 4; i++) { float a = float(i) * 1.5708; e += past(uv + vec2(cos(a), sin(a)) * D * 1.2, 0).y; }
+  return e < 3.5 ? vec3(1.0, 0.62, 1.0) : vec3(1.0, 0.02 + 0.20 * t * t, 0.38 + 0.22 * t);
+}
+vec3 identity(vec2 uv, ivec2 c, int id, int col) {
+  float t = lit(uv, 0); if (t <= 0.0) return NONE;
+  int d[10] = int[10](${Array.from("0123456789").map(G).join(",")});
+  int k = int(mod(float(c.x - col + (c.y % 2)), 3.0));
+  if (id < 0) return (c.x + c.y * 2) % 3 == 0 ? vec3(2.0, ${f1(G("?"))}, 0.35 + 0.6 * t) : vec3(1.0, 0.05, 0.35);
+  if (t < 0.13) return vec3(2.0, ${f1(G("."))}, 0.5);
+  return k == 2 ? NONE : vec3(2.0, float(d[k == 0 ? (id / 10) % 10 : id % 10]), 0.34 + 0.9 * t);
+}
+vec3 echo(vec2 uv, ivec2 c) {
+  for (int k = 0; k < 4; k++) for (int s = 0; s < (k == 0 ? 1 : 2); s++) {
+    float f = float(k); vec2 q = uv + vec2((s == 0 ? 1.0 : -1.0) * f * 0.055, 0.0);
+    float t = lit(q, int(f * 14.0 * uAlter[6])); if (t <= 0.0) continue;
+    if (k == 0) return tone(t);
+    if (hash(vec2(c) + f) < f * 0.13) return NONE;
+    return vec3(1.0, t * (0.62 - f * 0.14), 0.75 - f * 0.17);
+  }
+  return NONE;
+}
+/** What was kept, all at once: every so often a moment, hung one behind the other, and turned. */
+vec3 solid(vec2 px) {
+  float R = uRect.z * 0.62 * uDolly, tall = uRect.w / uRect.z, turn = uAlter[7], best = 1e9;
+  vec2 mid = (uRect.xy + uRect.zw * 0.5 - uPan - uView * 0.5) * uDolly + uView * 0.5, p = (px - mid) / R;
+  float c = cos(turn), s = sin(turn); vec3 r = NONE, ro = vec3(p, -3.4), rd = vec3(p * 0.20, 1.0), n = vec3(s, 0.0, c);
+  float dn = dot(rd, n); if (abs(dn) < 0.02) return NONE;
+  for (int i = 0; i < 7; i++) {
+    float f = float(i) / 6.0; vec3 o = n * (f * 1.9 - 0.55);
+    float t = dot(o - ro, n) / dn; if (t <= 0.0 || t >= best) continue;
+    vec3 q = ro + rd * t - o; float u = dot(q, vec3(c, 0.0, -s)); if (abs(u) > 1.0 || abs(q.y) > tall) continue;
+    if (uMirror > 0.5) u = -u;
+    float l = lit(vec2(u, q.y / tall) * 0.5 + 0.5, int(f * ${f1(DEPTH - 4)})); if (l <= 0.0) continue;
+    best = t; r = i == 0 ? tone(l) : tone(clamp(l * (0.66 - 0.52 * f), 0.03, 1.0)); r.z *= 1.0 - 0.5 * f;
+  }
+  return r;
+}
+vec3 see(int look, vec2 uv, ivec2 c, int id, int col) {
+  if (look == 0) return trace(uv, c);
+  if (look == 1) return blob(uv);
+  if (look == 2) return flow(uv, c);
+  if (look == 3) return strata(uv, c);
+  if (look == 4) return feature(uv);
+  if (look == 5) return identity(uv, c, id, col);
+  if (look == 6) return echo(uv, c);
+  if (look == 7) return solid((vec2(c) + 0.5) * uCell);
+  return faint(uv);
+}
+vec3 watch(ivec2 c, vec2 px) {
+  vec2 uv = place(px);
+  // Where the street stops short of the page it comes apart, it has no edge.
+  if (uRect.x > 1.0 && (uSplit < -1e5 || (px.y > uSplit ? uLookB : uLookA) != 7) && hash(vec2(c) * 3.7) > smoothstep(0.0, 0.16, uMirror > 0.5 ? 1.0 - uv.x : uv.x)) return NONE;
+  int id = -1, col = 0, own = -2;
+  for (int i = 0; i < uBoxes; i++) { vec4 b = uBox[i]; if (px.x > b.x && px.y > b.y && px.x < b.x + b.z && px.y < b.y + b.w) { id = uBoxId[i]; col = int(b.x / uCell.x); own = uBoxLook[i]; } }
+  int all = (uSplit > -1e5 ? px.y > uSplit : hash(vec2(c) * 1.7) < uTurn) ? uLookB : uLookA;
+  return see(own > -2 && all < 0 ? own : all, uv, c, id, col);
+}
+
+void main() {
+  ivec2 c = ivec2(gl_FragCoord.xy); vec2 px = (vec2(c) + 0.5) * uCell;
+  D = uCell / uRect.zw / uDolly; if (uMirror > 0.5) D.x = -D.x;
+  vec3 r = NONE; float hot = 0.0;
+  if (uScene == ${WATCH}) {
+    if (px.y < uScan) { r = watch(c, px); hot = exp((px.y - uScan) / 46.0); if (r.x == 1.0) { r.y = min(1.0, r.y + hot * 0.8); r.z = max(r.z, hot); } }
+    if (abs(px.y - uScan) < uCell.y * 0.5 && uScan < uView.y) r = vec3(2.0, hash(vec2(c)) < 0.8 ? ${f1(G("-"))} : ${f1(G("="))}, 0.9);
+  } else if (uScene == ${NAME}) {
+    float w = texture(uWord, (uZoom.xy + (px - uZoom.xy) / uZoom.z) / uView).r;
+    if (w > 0.5) {
+      // Far off the letters are solid. Closer they thin out, and somebody is behind them.
+      float thin = uZoom.w, full = mix(0.42, 0.72 + 0.28 * (0.5 + 0.5 * sin(px.x * 0.008 + px.y * 0.013 - uTime * 2.4)), smoothstep(0.5, 0.95, w));
+      r = tone(mix(full, 0.10, thin)); r.z = mix(r.z, 0.42, thin);
+      if (hash(vec2(c) * 5.1) < thin * thin * thin) r = NONE;
+      if (thin > 0.0) { vec3 q = watch(c, px); if (q.x > 0.0 && hash(vec2(c) * 2.3) < thin * 2.2) r = q; }
+    }
+  }
+  if (uScene == ${WATCH} && uSplit > 0.0 && uSplit < uView.y && abs(px.y - uSplit) < uCell.y * 0.5) r = vec3(2.0, ${f1(G("-"))}, 0.55);
+  for (int i = 0; i < 2; i++) if (uQuiet[i].z > 0.0) { vec2 d = max(uQuiet[i].xy - px, px - uQuiet[i].xy - uQuiet[i].zw); if (hash(vec2(c) * 1.9) >= smoothstep(0.0, 60.0, length(max(d, 0.0)))) r = NONE; }
+  float cap = floor(texelFetch(uCaption, c, 0).r * 255.0 + 0.5);
+  if (cap > 0.5) r = vec3(2.0, cap - 1.0, 1.0);
+  if (r.x == 0.0) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  if (r.x > 1.5) { o = vec4(r.y / 255.0, clamp(r.z, 0.0, 1.0), 0.0, 1.0); return; }
+  float seed = hash(vec2(c) * 1.31 + floor(uTime * (hot > 0.3 ? 22.0 : 1.6) + hash(vec2(c.yx) * 0.71) * 9.0) * 0.173);
+  int k = int(clamp(floor(pow(r.y, 0.86) * ${f1(N - 1)} + 0.5 + (seed - 0.5) * 0.5), 1.0, ${f1(N - 1)}));
+  o = vec4(float(uFrom[k] + int(fract(seed * 17.0) * float(uCount[k]))) / 255.0, clamp(r.z, 0.0, 1.0), 0.0, 1.0);
+}`;
+
+const INK = `${HEAD}
+uniform sampler2D uCells, uOver, uAtlas; uniform ivec2 uCellPx, uSize; uniform float uDpr, uSettle;
+uniform int uBoxes; uniform vec4 uBox[${BOXES}], uQuiet[2]; uniform float uBoxOn[${BOXES}], uLines;
+out vec4 o;
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+void main() {
+  ivec2 p = ivec2(int(gl_FragCoord.x), uSize.y - 1 - int(gl_FragCoord.y)), c = p / uCellPx;
+  // Characters in the air lie over the scene they are turning into.
+  vec4 v = vec4(0.0); if (uSettle >= 1.0 || hash(vec2(c) * 0.93) < uSettle) v = texelFetch(uCells, c, 0);
+  if (uSettle < 1.0) { vec4 w = texelFetch(uOver, c, 0); if (w.r > 0.0 && (v.r == 0.0 || w.g > v.g)) v = w; }
+  int g = int(v.r * 255.0 + 0.5);
+  float a = g == 0 ? 0.0 : texelFetch(uAtlas, ivec2(g * uCellPx.x, 0) + p - c * uCellPx, 0).r * v.g;
+  vec2 css = (vec2(p) + 0.5) / uDpr;
+  // Whoever is being followed: a hairline, and four corners.
+  float clear = uSettle;
+  for (int i = 0; i < 2; i++) if (uQuiet[i].z > 0.0) { vec2 qd = max(uQuiet[i].xy - css, css - uQuiet[i].xy - uQuiet[i].zw); clear *= smoothstep(-4.0, 40.0, max(qd.x, qd.y)); }
+  if (uLines > 0.0) for (int i = 0; i < uBoxes; i++) {
+    float on = uBoxOn[i]; vec4 b = uBox[i]; vec2 grow = b.zw * (1.0 - on) * 0.35;
+    vec2 lo = floor((b.xy - grow) * uDpr) / uDpr, hi = floor((b.xy + b.zw + grow) * uDpr) / uDpr, d = max(lo - css, css - hi);
+    float edge = max(d.x, d.y);
+    if (edge > 0.0 || edge < -2.0) continue;
+    vec2 far = min(css - lo, hi - css); float len = min(16.0, min(b.z, b.w) * 0.28);
+    bool corner = max(far.x, far.y) < len;
+    a = max(a, clear * uLines * on * (corner ? 1.0 : edge > -1.0 ? 0.36 : 0.0));
+  }
+  o = vec4(mix(vec3(0.020), vec3(0.95, 0.95, 0.93), a), 1.0);
+}`;
+
+type GL = WebGL2RenderingContext;
+class Program {
+  private at = new Map<string, WebGLUniformLocation | null>();
+  readonly p: WebGLProgram;
+  constructor(private gl: GL, fs: string) {
+    const p = (this.p = gl.createProgram()!);
+    for (const [type, src] of [[gl.VERTEX_SHADER, QUAD], [gl.FRAGMENT_SHADER, fs]] as const) {
+      const s = gl.createShader(type)!;
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(`shader: ${gl.getShaderInfoLog(s)}`);
+      gl.attachShader(p, s); gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(`link: ${gl.getProgramInfoLog(p)}`);
+  }
+  u(n: string): WebGLUniformLocation | null { if (!this.at.has(n)) this.at.set(n, this.gl.getUniformLocation(this.p, n)); return this.at.get(n)!; }
+}
+
+type Rect = [number, number, number, number];
+export interface Source { video: HTMLVideoElement; packed: boolean; mirror: boolean; mask?: () => TexImageSource | null }
+/** Somebody being followed. Where they are is in footage, 0 to 1. */
+export interface Box { id: number; x: number; y: number; w: number; h: number; look: number; on: number; hot?: boolean }
+
+/** One character on its way: where it is, where it rests, where it is wanted. */
+interface Loose { x: number; y: number; vx: number; vy: number; g: number; b: number; wait: number; down: boolean; fx: number; fy: number; tx: number; ty: number; tg: number; tb: number; go: number; seed: number; extra?: boolean }
+
+export class Stage {
+  width = 0; height = 0; cols = 0; rows = 0; cw = 6; ch = 10;
+  scene = NOTHING;
+  scan = 1e6; look = FAINT; lines = 1;
+  /** Nobody was found in the picture, so all of it is looked at. */
+  whole = false;
+  boxes: Box[] = [];
+  /** One number for each effect: how long, how thick, how sure. The last is an angle. */
+  alter = [1.6, 1, 0.12, 0.9, 0.16, 5, 1, 0];
+  zoom = 1; through = 0; dolly = 1; pan = { x: 0, y: 0 };
+  /** Two effects at once: `above` this line on the page, `look` below it. */
+  split = -1e6; above = FAINT;
+  /** How far whoever is not being followed has receded. */
+  dim = 1;
+  /** Where words are, css px. Two at most. */
+  quiet: Rect[] = [];
+  /** A word that goes about with the pointer. */
+  note: { x: number; y: number; text: string } | null = null;
+  paint: ((grid: Uint8Array, cols: number, rows: number, cw: number, ch: number, time: number) => void) | null = null;
+  focus = { x: 0, y: 0 };
+  private from = FAINT; private turned = 1;
+  private gl: GL; private sense: Program; private state: Program; private see: Program; private ink: Program;
+  private tex: Record<string, WebGLTexture> = {}; private hist: WebGLTexture; private fbo: WebGLFramebuffer; private flip = 0; private head = 0; private owed = 0;
+  private cellPx: [number, number] = [6, 10]; private dpr = 1;
+  private src: Source | null = null; private rect: Rect = [0, 0, 1, 1]; private seen = -1;
+  private clock = 0; private caption = new Uint8Array(1);
+  private loose: Loose[] = []; private heap = new Int16Array(1); private phase: "" | "fall" | "gather" = ""; private settle = 1; private since = 0; private grid = new Uint8Array(4);
+
+  /** Whether anything is in the air or in a heap. */
+  get loosened(): boolean { return this.phase !== ""; }
+
+  constructor(readonly canvas: HTMLCanvasElement, private mono: string, private display: string) {
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, powerPreference: "high-performance", preserveDrawingBuffer: process.env.NODE_ENV !== "production" });
+    if (!gl) throw new Error("webgl2");
+    this.gl = gl;
+    this.sense = new Program(gl, SENSE); this.state = new Program(gl, STATE); this.see = new Program(gl, LOOK); this.ink = new Program(gl, INK);
+    gl.bindVertexArray(gl.createVertexArray());
+    this.fbo = gl.createFramebuffer()!;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    for (const k of ["video", "mask"]) { this.make(k, gl.LINEAR); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
+    this.hist = gl.createTexture()!; this.forget();
+  }
+
+  /** Nothing that was seen before this survives it. */
+  forget(): void {
+    const gl = this.gl;
+    gl.deleteTexture(this.hist); this.hist = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hist); gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG8, SIDE, SIDE, DEPTH);
+    for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, p, gl.LINEAR);
+    for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, p, gl.CLAMP_TO_EDGE);
+    for (const k of ["a0", "a1", "b0", "b1"]) { this.make(k, gl.LINEAR); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, SIDE, SIDE, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(SIDE * SIDE * 4)); }
+  }
+
+  private make(k: string, filter: number): void {
+    const gl = this.gl;
+    if (this.tex[k]) gl.deleteTexture(this.tex[k]);
+    gl.bindTexture(gl.TEXTURE_2D, (this.tex[k] = gl.createTexture()!));
+    for (const [n, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, n, v);
+  }
+
+  resize(width: number, height: number, dpr: number, fontPx: number): void {
+    const gl = this.gl, was = [this.cols, this.rows];
+    this.width = width; this.height = height; this.dpr = dpr;
+    const W = (this.canvas.width = Math.round(width * dpr)), H = (this.canvas.height = Math.round(height * dpr));
+    const fs = fontPx * dpr, cx = Math.max(3, Math.round(fs * 0.6)), cy = Math.max(5, Math.round(fs));
+    this.cellPx = [cx, cy]; this.cw = cx / dpr; this.ch = cy / dpr;
+    this.cols = Math.ceil(W / cx); this.rows = Math.ceil(H / cy);
+    const cv = document.createElement("canvas"); cv.width = cx * GLYPHS.length; cv.height = cy;
+    const c = cv.getContext("2d")!; c.fillStyle = "#fff"; c.textBaseline = "alphabetic"; c.font = `500 ${fs}px ${this.mono}`;
+    Array.from(GLYPHS).forEach((g, i) => { c.save(); c.beginPath(); c.rect(i * cx, 0, cx, cy); c.clip(); c.fillText(g, i * cx + (cx - c.measureText(g).width) / 2, Math.round(cy * 0.8)); c.restore(); });
+    this.make("atlas", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+    this.make("cells", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    this.make("over", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    this.make("caption", gl.NEAREST); this.caption = new Uint8Array(this.cols * this.rows);
+    this.grid = new Uint8Array(this.cols * this.rows * 4);
+    this.word(); this.lay();
+    // A heap is still a heap on a page of another size.
+    if (this.phase === "fall") {
+      const kx = this.cols / was[0], ky = this.rows / was[1]; this.heap = new Int16Array(this.cols);
+      for (const p of this.loose) { p.x = Math.min(this.cols - 1, p.x * kx); p.y *= ky; if (p.down) { const i = Math.round(p.x); p.y = this.rows - 1 - this.heap[i]++; } }
+    } else if (this.phase) { this.phase = ""; this.loose = []; this.settle = 1; }
+  }
+
+  private word(): void {
+    const gl = this.gl, tall = this.height > this.width * 1.1, lines = tall ? ["after", "trace"] : ["aftertrace"];
+    const k = Math.min(2, 2048 / Math.max(this.width, this.height));
+    const cv = document.createElement("canvas"); cv.width = Math.round(this.width * k); cv.height = Math.round(this.height * k);
+    const c = cv.getContext("2d")!, font = (s: number) => `700 ${s}px ${this.display}`;
+    c.font = font(100);
+    const size = (100 * cv.width * 0.8) / Math.max(...lines.map((l) => c.measureText(l).width));
+    c.font = font(size); c.fillStyle = "#fff"; c.textAlign = "center"; c.filter = `blur(${Math.max(1, this.cw * k * 0.22)}px)`;
+    const tallness = size * 0.62, lead = size * 0.86, y0 = cv.height * 0.47 + tallness / 2 - ((lines.length - 1) * lead) / 2;
+    lines.forEach((l, i) => c.fillText(l, cv.width / 2, y0 + i * lead));
+    this.make("word", gl.LINEAR); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+    // The way in is the thickest ink there is, so that it fills the page first.
+    const px = c.getImageData(0, 0, cv.width, cv.height).data, step = Math.max(2, Math.round(size * 0.02));
+    let best = -1; const ink = (x: number, y: number) => x >= 0 && y >= 0 && x < cv.width && y < cv.height && px[(Math.round(y) * cv.width + Math.round(x)) * 4 + 3] > 200;
+    for (let y = 0; y < cv.height; y += step) for (let x = 0; x < cv.width; x += step) {
+      if (!ink(x, y)) continue;
+      let r = 0; while (r < size && [0, 1, 2, 3, 4, 5, 6, 7].every((a) => ink(x + Math.cos(a * 0.785) * r, y + Math.sin(a * 0.785) * r))) r += step / 2;
+      const score = r - Math.abs(x - cv.width / 2) * 0.004;
+      if (score > best) { best = score; this.focus = { x: x / k, y: y / k }; }
+    }
+  }
+
+  setSource(s: Source | null): void { this.src = s; this.seen = -1; this.lay(); }
+  private lay(): void {
+    const s = this.src; if (!s?.video.videoWidth) return;
+    const vw = s.video.videoWidth / (s.packed ? 2 : 1), vh = s.video.videoHeight, wide = s.packed && this.width > this.height * 1.15;
+    // On a wide page the street stands to the right of the words, whole.
+    const k = wide ? Math.max((this.height * 1.1) / vh, (this.width * 0.66) / vw) : Math.max(this.width / vw, this.height / vh), w = vw * k, h = vh * k;
+    this.rect = [wide ? this.width - w : (this.width - w) / 2, (this.height - h) * (s.packed ? 0.12 : 0.5), w, h];
+  }
+
+  /** Aim: put this point of the footage at this point of the page, as far as its edges allow. */
+  aim(u: number, v: number, x: number, y: number, dolly: number): { x: number; y: number } {
+    const [rx, ry, rw, rh] = this.rect, cx = this.width / 2, cy = this.height / 2, U = this.src?.mirror ? 1 - u : u;
+    const hold = (p: number, r: number, R: number, V: number) => Math.min(r + R - V / 2 - V / 2 / dolly, Math.max(r - V / 2 + V / 2 / dolly, p));
+    return { x: hold(rx + U * rw - cx - (x - cx) / dolly, rx, rw, this.width), y: hold(ry + v * rh - cy - (y - cy) / dolly, ry, rh, this.height) };
+  }
+  /** Where a box in the footage is on the page, css px. */
+  toPage(b: { x: number; y: number; w: number; h: number }): [number, number, number, number] {
+    const [rx, ry, rw, rh] = this.rect, cx = this.width / 2, cy = this.height / 2, u = this.src?.mirror ? 1 - b.x - b.w : b.x;
+    return [(rx + u * rw - this.pan.x - cx) * this.dolly + cx, (ry + b.y * rh - this.pan.y - cy) * this.dolly + cy, b.w * rw * this.dolly, b.h * rh * this.dolly];
+  }
+
+  /** Put everybody under another effect. Characters turn over one at a time. */
+  turnTo(look: number): void { if (look === this.look) return; this.from = this.look; this.look = look; this.turned = 0; }
+
+  /** What is in every cell right now: x, y, character, ink. */
+  private read(): number[][] {
+    const gl = this.gl, { cols, rows } = this, px = new Uint8Array(cols * rows * 4), out: number[][] = [];
+    this.target(this.tex.cells); gl.readPixels(0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    for (let i = 0; i < cols * rows; i++) if (px[i * 4]) out.push([i % cols, (i / cols) | 0, px[i * 4], px[i * 4 + 1]]);
+    return out;
+  }
+
+  /** Let go of everything on screen. It comes away in holes, then all at once. */
+  crumble(x: number, y: number): void {
+    if (this.scene !== FORM) this.compute();
+    const cx = x / this.cw, cy = y / this.ch;
+    const all = this.read(), spare = 1 - Math.min(1, (this.cols * this.rows * 0.15) / Math.max(1, all.length));
+    this.loose = all.map(([gx, gy, g, b]) => {
+      const seed = Math.random(), far = Math.hypot((gx - cx) * 0.6, gy - cy) / this.rows;
+      return { x: gx, y: gy, vx: (Math.random() + Math.random() + Math.random() - 1.5) * 54 + (gx - cx) * 0.25, vy: -Math.random() * 20, g, b, wait: Math.pow(seed, 0.6) * 0.34 + far * 0.3, down: false, fx: gx, fy: gy, tx: 0, ty: 0, tg: 0, tb: 0, go: 0, seed, extra: Math.random() < spare };
+    });
+    this.heap = new Int16Array(this.cols);
+    this.phase = "fall"; this.settle = 0; this.since = this.clock; this.scene = NOTHING;
+  }
+
+  /** Pick the heap up and set it down as something else. */
+  gather(scene: number): void {
+    this.scene = scene; if (scene === NAME) { this.zoom = 1; this.through = 0; }
+    this.compute();
+    const will = this.read(), have = this.loose; if (!have.length) { this.phase = ""; this.settle = 1; return; }
+    have.sort((a, b) => a.x - b.x + (a.seed - b.seed) * this.cols * 0.3);
+    will.sort((a, b) => a[0] - b[0]);
+    const n = Math.max(have.length, will.length), next: Loose[] = [];
+    for (let i = 0; i < n; i++) {
+      const p = have[Math.floor((i * have.length) / n)], w = will.length ? will[Math.floor((i * will.length) / n)] : null;
+      const extra = i > 0 && have[Math.floor(((i - 1) * have.length) / n)] === p;
+      const spare = !!w && i > 0 && will[Math.floor(((i - 1) * will.length) / n)] === w;
+      next.push({ ...p, fx: p.x, fy: p.y, tx: w ? w[0] : p.x, ty: w ? w[1] : p.y, tg: w && !spare ? w[2] : 0, tb: w ? w[3] : 0, b: extra ? 0 : p.b, go: Math.random() * 0.34 + (this.rows - p.y) * 0.002, seed: Math.random() });
+    }
+    this.loose = next; this.phase = "gather"; this.settle = 0; this.since = this.clock;
+  }
+
+  private carry(dt: number): void {
+    const { cols, rows, grid } = this, t = this.clock - this.since;
+    grid.fill(0);
+    const put = (x: number, y: number, g: number, b: number) => {
+      const i = Math.round(x), j = Math.round(y); if (!g || b < 8 || i < 0 || j < 0 || i >= cols || j >= rows) return;
+      const at = (j * cols + i) * 4; if (grid[at + 1] <= b) { grid[at] = g; grid[at + 1] = b; }
+    };
+    const other = (p: Loose, rate: number) => 1 + ((Math.floor(t * rate + p.seed * 97) * 31 + Math.floor(p.seed * 997)) % (FIRST.length - 1));
+    let moving = 0;
+    for (const p of this.loose) {
+      if (this.phase === "fall") {
+        if (!p.down && t > p.wait) {
+          p.vy += rows * 3.4 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+          if (p.x < 0 || p.x > cols - 1) { p.vx *= -0.4; p.x = Math.min(cols - 1, Math.max(0, p.x)); }
+          let i = Math.round(p.x); const floor = () => rows - 1 - this.heap[i];
+          if (p.y >= floor()) {
+            if (p.extra) { p.down = true; p.b = 0; p.y = rows; continue; }
+            // Roll downhill until there is somewhere to lie.
+            const reach = 1 + Math.floor(p.seed * 4);
+            for (let s = 0; s < 60; s++) { const L = i >= reach ? this.heap[i - reach] : 999, R = i < cols - reach ? this.heap[i + reach] : 999, me = this.heap[i]; if (L < me && (L < R || (L === R && (p.seed * 9) % 1 < 0.5))) i -= reach; else if (R < me) i += reach; else break; }
+            p.x = i; p.y = floor(); this.heap[i]++; p.down = true; p.g = other(p, 1); p.b = Math.max(p.b, 150);
+          }
+        }
+        if (!p.down) moving++;
+        put(p.x, p.y, p.down || t < p.wait ? p.g : other(p, 14), p.b);
+      } else {
+        const u = Math.min(1, Math.max(0, (t - p.go) / 0.62)), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        if (u < 1) moving++;
+        p.x = p.fx + (p.tx - p.fx) * e; p.y = p.fy + (p.ty - p.fy) * e - Math.sin(u * Math.PI) * rows * 0.05 * p.seed;
+        if (u >= 1) put(p.tx, p.ty, p.tg, p.tb * (1 - this.settle));
+        else put(p.x, p.y, u > 0 ? other(p, 16) : p.g, u > 0 ? Math.max(p.b, p.tg ? p.tb * u : p.b * (1 - u)) : p.b);
+      }
+    }
+    // What they are becoming may be moving, so it takes over as they land.
+    if (this.phase === "gather") this.settle = Math.min(1, Math.max(0, (t - 0.5) / 0.62));
+    if (!moving && this.phase === "gather" && this.settle >= 1) { this.phase = ""; this.loose = []; }
+    this.put("over");
+  }
+  private put(k: "cells" | "over"): void {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex[k]);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.cols, this.rows, gl.RGBA, gl.UNSIGNED_BYTE, this.grid);
+  }
+
+  private upload(): boolean {
+    const s = this.src, v = s?.video; if (!s || !v || v.readyState < 2 || !v.videoWidth) return false;
+    if (v.currentTime === this.seen) return true;
+    if (this.seen < 0) this.lay();
+    this.seen = v.currentTime;
+    const gl = this.gl; gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex.video); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    const m = s.mask?.(); if (m) { gl.bindTexture(gl.TEXTURE_2D, this.tex.mask); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m); }
+    return true;
+  }
+
+  private bind(p: Program, list: string[], hist = false): void {
+    const gl = this.gl; gl.useProgram(p.p);
+    list.forEach((k, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.tex[k]); gl.uniform1i(p.u(/^[ab]\d$/.test(k) ? `uS${k[0] === "a" ? 0 : 1}` : `u${k[0].toUpperCase()}${k.slice(1)}`), i); });
+    if (hist) { gl.activeTexture(gl.TEXTURE0 + list.length); gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hist); gl.uniform1i(p.u("uHist"), list.length); gl.uniform1i(p.u("uHead"), this.head); }
+  }
+  private target(a: WebGLTexture, b: WebGLTexture | null = null): void {
+    const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, a, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, b, 0);
+    gl.drawBuffers(b ? [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1] : [gl.COLOR_ATTACHMENT0]);
+  }
+
+  private remember(): void {
+    const gl = this.gl;
+    this.head = (this.head + 1) % DEPTH;
+    gl.viewport(0, 0, SIDE, SIDE);
+    // The layer about to be written must not be bound for reading.
+    gl.activeTexture(gl.TEXTURE0 + 2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); gl.activeTexture(gl.TEXTURE0 + 4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.hist, 0, this.head); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    this.bind(this.sense, ["video", "mask"]); gl.uniform1f(this.sense.u("uPacked"), this.src?.packed ? 1 : 0); gl.uniform1f(this.sense.u("uWhole"), this.whole ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const r = this.flip, w = (this.flip ^= 1);
+    this.target(this.tex[`a${w}`], this.tex[`b${w}`]);
+    this.bind(this.state, [`a${r}`, `b${r}`], true); gl.uniform1f(this.state.u("uFade"), STEP / Math.max(0.2, this.alter[0]));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private label(): void {
+    const { cols, rows, caption: d } = this, gl = this.gl;
+    d.fill(0);
+    const write = (x: number, y: number, s: string) => { if (this.quiet.some(([qx, qy, qw, qh]) => y > qy - this.ch && y < qy + qh && x < qx + qw && x + s.length * this.cw > qx)) return; const i0 = Math.round(x / this.cw), j = Math.floor(y / this.ch); if (j < 0 || j >= rows) return; for (let k = 0; k < s.length; k++) { const i = i0 + k; if (i >= 0 && i < cols) d[j * cols + i] = G(s[k]) + 1; } };
+    if (this.scene === WATCH && this.lines > 0.5) for (const b of this.boxes) if (b.on > 0.9) {
+      const [x, y, w, h] = this.toPage(b);
+      write(x, y - this.ch * 0.8, `id ${String(b.id % 100).padStart(2, "0")} `);
+      if (b.hot) write(x, y + h + this.ch * 0.9, `x${Math.round(x + w / 2)} y${Math.round(y + h / 2)} `);
+    }
+    if (this.note) write(this.note.x, this.note.y, ` ${this.note.text} `);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex.caption);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cols, rows, 0, gl.RED, gl.UNSIGNED_BYTE, d);
+  }
+
+  private hush(): Float32Array { const q = new Float32Array(8); this.quiet.slice(0, 2).forEach((v, i) => q.set(v, i * 4)); return q; }
+
+  private compute(): void {
+    const gl = this.gl, p = this.see;
+    this.label();
+    this.target(this.tex.cells); gl.viewport(0, 0, this.cols, this.rows);
+    this.bind(p, [`a${this.flip}`, `b${this.flip}`, "word", "caption"], true);
+    let at = 0; const a: number[] = [], n: number[] = []; for (const g of TONES) { a.push(at); n.push(g.length); at += g.length; }
+    gl.uniform1iv(p.u("uFrom"), a); gl.uniform1iv(p.u("uCount"), n);
+    gl.uniform4f(p.u("uRect"), ...this.rect); gl.uniform1f(p.u("uMirror"), this.src?.mirror ? 1 : 0); gl.uniform1f(p.u("uDolly"), this.dolly);
+    gl.uniform2f(p.u("uPan"), this.pan.x, this.pan.y); gl.uniform2f(p.u("uView"), this.width, this.height); gl.uniform2f(p.u("uCell"), this.cw, this.ch);
+    gl.uniform1f(p.u("uTime"), this.clock); gl.uniform1i(p.u("uScene"), this.scene); gl.uniform4fv(p.u("uQuiet"), this.hush()); gl.uniform1f(p.u("uScan"), this.scan);
+    gl.uniform4f(p.u("uZoom"), this.focus.x, this.focus.y, this.zoom, this.through);
+    gl.uniform1f(p.u("uSplit"), this.split); gl.uniform1f(p.u("uDim"), this.dim); gl.uniform1i(p.u("uLookA"), this.split > -1e5 ? this.above : this.from); gl.uniform1i(p.u("uLookB"), this.look); gl.uniform1f(p.u("uTurn"), this.turned); gl.uniform1fv(p.u("uAlter"), this.alter);
+    const list = this.boxes.slice(0, BOXES); gl.uniform1i(p.u("uBoxes"), list.length);
+    if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => this.toPage(b))); gl.uniform1iv(p.u("uBoxLook"), list.map((b) => (b.on > 0.6 ? b.look : FAINT))); gl.uniform1iv(p.u("uBoxId"), list.map((b) => b.id % 100)); }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  frame(dt: number): void {
+    const gl = this.gl; if (!this.cols || gl.isContextLost()) return;
+    this.clock += dt; this.turned = Math.min(1, this.turned + dt / 0.5);
+    if (this.upload()) { this.owed = Math.min(this.owed + dt, STEP * 3); while (this.owed >= STEP) { this.owed -= STEP; this.remember(); } }
+    this.alter[7] = 0.85 * Math.sin(this.clock * 0.55);
+    if (this.phase) this.carry(Math.min(dt, 0.033));
+    if (this.scene === FORM && this.paint) this.form(); else if (this.scene !== NOTHING) this.compute();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    const p = this.ink; this.bind(p, ["cells", "over", "atlas"]); gl.uniform1f(p.u("uSettle"), this.phase ? this.settle : 1);
+    gl.uniform2i(p.u("uCellPx"), ...this.cellPx); gl.uniform2i(p.u("uSize"), this.canvas.width, this.canvas.height); gl.uniform1f(p.u("uDpr"), this.dpr);
+    const list = this.scene === WATCH ? this.boxes.slice(0, BOXES) : []; gl.uniform1i(p.u("uBoxes"), list.length); gl.uniform1f(p.u("uLines"), this.lines); gl.uniform4fv(p.u("uQuiet"), this.hush());
+    if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => this.toPage(b))); gl.uniform1fv(p.u("uBoxOn"), list.map((b) => b.on)); }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private form(): void {
+    const { grid, cols, rows, note } = this; this.paint!(grid, cols, rows, this.cw, this.ch, this.clock);
+    if (note) { const s = ` ${note.text} `, j = Math.floor(note.y / this.ch), i0 = Math.round(note.x / this.cw); for (let k = 0; k < s.length; k++) { const i = i0 + k; if (i < 0 || j < 0 || i >= cols || j >= rows) continue; const e = (j * cols + i) * 4; grid[e] = G(s[k]); grid[e + 1] = 255; } }
+    // The words keep a clearing round them, and it has no edge.
+    const soft = 60;
+    for (const [x, y, w, h] of this.quiet) for (let j = Math.max(0, Math.floor((y - soft) / this.ch)); j < Math.min(rows, (y + h + soft) / this.ch); j++) for (let i = Math.max(0, Math.floor((x - soft) / this.cw)); i < Math.min(cols, (x + w + soft) / this.cw); i++) {
+      const px = i * this.cw, py = j * this.ch, far = Math.hypot(Math.max(x - px, px - x - w, 0), Math.max(y - py, py - y - h, 0));
+      if ((Math.abs(Math.sin(i * 127.1 + j * 311.7) * 43758.5) % 1) >= far / soft) grid[(j * cols + i) * 4] = 0;
+    }
+    this.put("cells");
+  }
+
+  dispose(): void { this.src = null; this.gl.getExtension("WEBGL_lose_context")?.loseContext(); }
+}
