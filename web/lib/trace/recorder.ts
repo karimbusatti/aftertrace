@@ -12,6 +12,19 @@ const LONG_EDGE = 1920;
 const FPS = 30;
 const CODECS = ["avc1.640033", "avc1.4d0033", "avc1.640032", "avc1.42002a", "avc1.420028"];
 
+const within = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error("the encoder did not answer")), ms))]);
+
+/** Saying it can is not the same as doing it: some take every frame and give nothing back. */
+async function encodes(config: VideoEncoderConfig): Promise<boolean> {
+  let out = 0, bad = false; const e = new VideoEncoder({ output: () => { out++; }, error: () => { bad = true; } });
+  try {
+    const cv = document.createElement("canvas"); cv.width = config.width; cv.height = config.height; cv.getContext("2d")!.fillRect(0, 0, 1, 1);
+    e.configure(config);
+    const f = new VideoFrame(cv, { timestamp: 0 }); e.encode(f, { keyFrame: true }); f.close();
+    await within(e.flush(), 900); return out > 0 && !bad;
+  } catch { return false; } finally { try { e.close(); } catch {} }
+}
+
 export interface Take { blob: Blob; url: string; ext: string; seconds: number; width: number; height: number }
 
 export class Recorder {
@@ -37,6 +50,7 @@ export class Recorder {
       for (const codec of CODECS) {
         const ok = await VideoEncoder.isConfigSupported({ ...base, codec }).then((r) => !!r.supported, () => false);
         if (!ok) continue;
+        if (!(await encodes({ ...base, codec }))) break;
         this.mux = new Muxer({ target: new ArrayBufferTarget(), video: { codec: "avc", width, height }, fastStart: "in-memory", firstTimestampBehavior: "offset" });
         this.enc = new VideoEncoder({
           output: (chunk, meta) => this.mux!.addVideoChunk(chunk, meta),
@@ -72,14 +86,13 @@ export class Recorder {
     const seconds = (performance.now() - this.t0) / 1000;
     let blob: Blob;
     if (this.enc) {
-      await this.enc.flush();
-      this.enc.close();
+      try { await within(this.enc.flush(), 10_000); } finally { try { this.enc.close(); } catch {} }
       if (this.failed) throw this.failed;
       this.mux!.finalize();
       blob = new Blob([this.mux!.target.buffer], { type: "video/mp4" });
     } else {
       const m = this.media!;
-      await new Promise<void>((ok) => { m.onstop = () => ok(); m.stop(); });
+      await within(new Promise<void>((ok) => { m.onstop = () => ok(); m.stop(); }), 10_000);
       blob = new Blob(this.chunks, { type: m.mimeType });
     }
     if (!blob.size) throw new Error("the recording came out empty");
