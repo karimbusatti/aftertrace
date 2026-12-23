@@ -6,7 +6,7 @@
 .root button:focus-visible, .quiet:focus-within { outline: 1px solid #f2f2ed; outline-offset: 5px; }
 
 /* The line that loads, and the words that take its place. */
-.top { position: fixed; z-index: 3; left: 0; right: 0; top: env(safe-area-inset-top); height: 44px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: center; font: 500 13px/1 var(--font-mono), monospace; pointer-events: none; }
+.top { position: fixed; z-index: 3; left: 0; right: 0; top: env(safe-area-inset-top); height: 44px; padding: 0 24px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: center; font: 500 clamp(13px, 0.75vw, 16px)/1 var(--font-mono), monospace; pointer-events: none; }
 .top button { pointer-events: auto; justify-self: start; background: #050505; border: 0; padding: 0 10px 0 0; min-height: 44px; font: inherit !important; opacity: 0; }
 .top button + button { padding: 0 8px; margin-left: -8px; }
 .top button:last-child { padding: 0 0 0 10px; }
@@ -23,18 +23,18 @@
 
 .page { position: relative; z-index: 1; visibility: hidden; }
 .root[data-step="page"] .page { visibility: visible; animation: come 0.6s both; }
-.part { position: relative; height: 100vh; height: 100lvh; min-height: 560px; }
+.part { position: relative; height: 100vh; height: 100lvh; }
 .say { position: absolute; left: 24px; bottom: calc(26px + env(safe-area-inset-bottom)); max-width: min(27rem, calc(100vw - 48px)); }
 .page .say { bottom: calc(26px + 100lvh - 100svh + env(safe-area-inset-bottom)); }
 .say h1, .say h2 { margin: 0; font: 700 clamp(40px, 5.4vw, 92px)/0.95 var(--font-display), sans-serif; letter-spacing: -0.045em; }
 .say h1 { white-space: nowrap; }
 .say h2 { font-size: clamp(44px, 6.6vw, 112px); }
-.say p { margin: 14px 0 0; font-size: 15px; line-height: 1.5; color: #c4c4bd; text-wrap: pretty; }
+.say p { margin: 14px 0 0; font-size: clamp(15px, 0.9vw, 19px); line-height: 1.5; color: #c4c4bd; text-wrap: pretty; }
 .say p:empty { display: none; }
 .say .lead { color: #f2f2ed; font-size: 18px; line-height: 1.35; }
 .say .small { font-size: 13px; color: #a3a39c; margin-top: 30px; }
-.end { height: 100vh; height: 100svh; }
-.page .end .say { bottom: auto; top: 14vh; }
+.end { height: auto; min-height: 100vh; min-height: 100svh; padding: max(14vh, 64px) 24px 40px; }
+.page .end .say { position: static; }
 
 .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin-top: 20px; }
 .main { background: #f2f2ed; color: #050505 !important; border: 0; border-radius: 0; min-height: 48px; padding: 0 22px; font-size: 15px !important; font-weight: 500 !important; }
@@ -67,6 +67,7 @@
 @media (max-width: 640px) {
   .top { padding: 0 20px; }
   .line { left: 20px; max-width: calc(100% - 40px); }
+  .end { padding-inline: 20px; }
   .say, .stop { left: 20px; max-width: calc(100vw - 40px); }
   .stop { right: 20px; }
   /* One row that slides, so the picture keeps the page. */
@@ -75,5 +76,16 @@
   .studio .acts { margin-top: 8px; gap: 8px 20px; }
   .wait { left: 20px; }
   .result { padding-inline: 20px; }
+}
+/* A phone on its side. */
+@media (max-height: 480px) {
+  .say h1 { font-size: 34px; }
+  .say h2, .studio .say h2 { font-size: 36px; }
+  .say p { margin-top: 8px; font-size: 14px; }
+  .say .lead { font-size: 16px; }
+  .say .small { margin-top: 14px; }
+  .acts, .first .main { margin-top: 10px; }
+  .say { bottom: calc(14px + env(safe-area-inset-bottom)); left: max(24px, env(safe-area-inset-left)); }
+  .page .say { bottom: calc(14px + 100lvh - 100svh + env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) { .page, .wait, .studio .say, .root[data-ready] .line { animation: none !important; } .root[data-ready] .line { display: none; } }

@@ -75,7 +75,7 @@ export function Aftertrace(): JSX.Element {
     let at: "load" | "form" | "fall" | "short" | "name" | "dive" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
     let got = 0, shown = 0, turn = 0.4, drift = 0, push = 0;
     let lockAt = 0, aimAt = 0, subject = -1, arrived = 0, mouse: { x: number; y: number } | null = null;
-    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false;
+    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false, cued = false;
     let tops: number[] = [], says: DOMRect[] = [];
     const root0 = getComputedStyle(main), mono = root0.getPropertyValue("--font-mono") || "monospace", display = root0.getPropertyValue("--font-display") || "sans-serif";
     const enterStep = (n: typeof at) => { at = n; since = clock; };
@@ -183,7 +183,8 @@ export function Aftertrace(): JSX.Element {
       } else if (at === "name" && t > 1.62) {
         enterStep("dive");
       } else if (at === "dive") {
-        const u = clamp(t / 2.3), e = 0.12 * u + 0.88 * ease(u);
+        const u = clamp(t / 2.3); if (!cued && u > 0.26) { cued = true; street.currentTime = OPENS; }   // the longest shot, from its start
+        const e = 0.12 * u + 0.88 * ease(u);
         g.dim = 0; g.scene = NAME; g.zoom = Math.exp(e * Math.log(150)); g.through = clamp((u - 0.30) / 0.34); g.dolly = 1.0 + 0.16 * (1 - e);
         if (u >= 1) { arrived = clock; g.scene = WATCH; enterStep("page"); setStep("page"); }
       } else if (at === "page") page(dt);
@@ -242,7 +243,7 @@ export function Aftertrace(): JSX.Element {
     does.current = {
       enter: (x, y, short) => {
         if (at !== "form" || !s) return;
-        void street.play().catch(() => {}); street.currentTime = OPENS; s.quiet = []; s.note = null;
+        void street.play().catch(() => {}); if (short || still) street.currentTime = OPENS; s.quiet = []; s.note = null;
         s.pan = { x: 0, y: 0 }; s.dolly = 1; s.above = s.look = FAINT; s.split = 1e5;
         if (still) { s.scene = WATCH; arrived = clock; enterStep("page"); setStep("page"); return; }
         s.crumble(x ?? W / 2, y ?? H * 0.45); if (short) fallen = true; enterStep(short ? "short" : "fall"); setStep("going");
