@@ -19,17 +19,14 @@ const N = TONES.length;
 const FIRST = TONES.join("");
 const GLYPHS = FIRST + Array.from("0123456789\\@abcdefghijklmnopqrstuvwxyz").filter((c) => !FIRST.includes(c)).join("");
 const G = (c: string) => Math.max(0, GLYPHS.indexOf(c));
-const STARTS = TONES.map((_, k) => TONES.slice(0, k).join("").length);
-/** The character for a tone, 0 to 1, as the shader would choose it. */
-export const character = (tone: number, seed: number): number => {
-  const k = Math.min(N - 1, Math.max(1, Math.floor(Math.pow(tone, 0.86) * (N - 1) + 0.5 + (seed - 0.5) * 0.5)));
-  return STARTS[k] + (Math.floor(seed * 17 * 7) % TONES[k].length);
-};
+/** What the letters turn into on their way up, one after another, all of them together. */
+const WAVES = ["", "^*~", "/|", "\\|", "\\=", "=+", "+!"].map((w) => Array.from(w).map(G));
 const f1 = (v: number) => v.toFixed(1);
 
-export const NOTHING = 0, NAME = 1, WATCH = 2, FORM = 3;
+export const NOTHING = 0, NAME = 1, WATCH = 2, THROUGH = 3;
 export const FAINT = -1;
-const SIDE = 256, DEPTH = 64, STEP = 1 / 30, BOXES = 8;
+/** One layer more than is remembered: the moment the camera left. */
+const SIDE = 256, DEPTH = 64, LEFT = 99, STEP = 1 / 30, BOXES = 8;
 
 const HEAD = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DArray;
@@ -54,7 +51,7 @@ uniform sampler2DArray uHist; uniform int uHead;
 vec2 past(vec2 uv, int age) {
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return vec2(0.0);
   int k = uHead - clamp(age, 0, ${DEPTH - 2});
-  return texture(uHist, vec3(uv, float(k < 0 ? k + ${DEPTH} : k))).rg;
+  return texture(uHist, vec3(uv, float(age == ${LEFT} ? ${DEPTH} : k < 0 ? k + ${DEPTH} : k))).rg;
 }`;
 
 const STATE = `${HEAD}${MEMORY}
@@ -98,7 +95,8 @@ uniform vec2 uCell; uniform float uTime;
 uniform int uScene, uFrom[${N}], uCount[${N}];
 uniform vec4 uQuiet[2];                    // where the words are; characters keep out
 uniform float uScan;                       // css px; nothing has been seen below it yet
-uniform vec4 uZoom;                        // the way in: focus px, scale, how far the street shows
+uniform vec4 uZoom;                        // the way in: focus px, scale, how far what is behind shows (2: nothing else is left)
+uniform vec4 uLeft, uLeftBox; uniform vec3 uLeftAt; uniform float uLeftDim;   // the moment the camera left, and whoever it goes through
 uniform int uLookA, uLookB; uniform float uTurn, uSplit;   // the effect everybody is under, and where on the page it changes
 uniform int uBoxes, uBoxLook[${BOXES}], uBoxId[${BOXES}]; uniform vec4 uBox[${BOXES}];
 uniform float uAlter[8], uDim;
@@ -239,15 +237,21 @@ void main() {
   if (uScene == ${WATCH}) {
     if (px.y < uScan) { r = watch(c, px); hot = exp((px.y - uScan) / 46.0); if (r.x == 1.0) { r.y = min(1.0, r.y + hot * 0.8); r.z = max(r.z, hot); } }
     if (abs(px.y - uScan) < uCell.y * 0.5 && uScan < uView.y) r = vec3(2.0, hash(vec2(c)) < 0.8 ? ${f1(G("-"))} : ${f1(G("="))}, 0.9);
-  } else if (uScene == ${NAME}) {
-    float w = texture(uWord, (uZoom.xy + (px - uZoom.xy) / uZoom.z) / uView).r;
-    if (w > 0.5) {
-      // Far off the letters are solid. Closer they thin out, and somebody is behind them.
-      float thin = uZoom.w, full = mix(0.42, 0.72 + 0.28 * (0.5 + 0.5 * sin(px.x * 0.008 + px.y * 0.013 - uTime * 2.4)), smoothstep(0.5, 0.95, w));
-      r = tone(mix(full, 0.10, thin)); r.z = mix(r.z, 0.42, thin);
-      if (hash(vec2(c) * 5.1) < thin * thin * thin) r = NONE;
-      if (thin > 0.0) { vec3 q = watch(c, px); if (q.x > 0.0 && hash(vec2(c) * 2.3) < thin * 2.2) r = q; }
+  } else if (uScene == ${NAME} || uScene == ${THROUGH}) {
+    // The way in is a letter, or a person. Far off they are solid. Closer they
+    // thin out to dots, and somebody is behind them. Then the dots go too.
+    vec2 at = uZoom.xy + (px - uZoom.xy) / uZoom.z; float thin = min(uZoom.w, 1.0), gone = max(uZoom.w - 1.0, 0.0), full; bool way;
+    if (uScene == ${NAME}) {
+      float w = texture(uWord, at / uView).r; way = w > 0.5;
+      full = mix(0.42, 0.72 + 0.28 * (0.5 + 0.5 * sin(px.x * 0.008 + px.y * 0.013 - uTime * 2.4)), smoothstep(0.5, 0.95, w));
+    } else {
+      vec2 uv = ((at - uView * 0.5) / uLeftAt.z + uView * 0.5 + uLeftAt.xy - uLeft.xy) / uLeft.zw, b = (uv - uLeftBox.xy) / uLeftBox.zw;
+      full = lit(uv, ${LEFT}); way = full > 0.0 && b.x > -0.03 && b.y > -0.03 && b.x < 1.03 && b.y < 1.03;
+      if (full > 0.0 && !way) r = mix(tone(full), vec3(1.0, 0.04 + 0.26 * full, 0.40 + 0.24 * full), uLeftDim);
     }
+    if (way) { r = tone(mix(full, 0.10, thin)); r.z = mix(r.z, 0.42, thin); if (hash(vec2(c) * 5.1) < gone) r = NONE; }
+    float open = way ? thin * 1.7 : gone;
+    if (hash(vec2(c) * 2.3) < open) { vec3 q = watch(c, px); if (q.x > 0.0) r = q; else if (!way) r = NONE; }
   }
   if (uScene == ${WATCH} && uSplit > 0.0 && uSplit < uView.y && abs(px.y - uSplit) < uCell.y * 0.5) r = vec3(2.0, ${f1(G("-"))}, 0.55);
   for (int i = 0; i < 2; i++) if (uQuiet[i].z > 0.0) { vec2 d = max(uQuiet[i].xy - px, px - uQuiet[i].xy - uQuiet[i].zw); if (hash(vec2(c) * 1.9) >= smoothstep(0.0, 60.0, length(max(d, 0.0)))) r = NONE; }
@@ -312,7 +316,7 @@ export interface Source { video: HTMLVideoElement; packed: boolean; mirror: bool
 export interface Box { id: number; x: number; y: number; w: number; h: number; look: number; on: number; hot?: boolean }
 
 /** One character on its way: where it is, where it rests, where it is wanted. */
-interface Loose { x: number; y: number; vx: number; vy: number; g: number; b: number; wait: number; down: boolean; fx: number; fy: number; tx: number; ty: number; tg: number; tb: number; go: number; seed: number; extra?: boolean }
+interface Loose { x: number; y: number; vx: number; vy: number; g: number; b: number; wait: number; down: boolean; fx: number; fy: number; tx: number; ty: number; tg: number; tb: number; go: number; seed: number; mx?: number; my?: number; extra?: boolean }
 
 export class Stage {
   width = 0; height = 0; cols = 0; rows = 0; cw = 6; ch = 10;
@@ -330,10 +334,11 @@ export class Stage {
   dim = 1;
   /** Where words are, css px. Two at most. */
   quiet: Rect[] = [];
-  /** A word that goes about with the pointer. */
-  note: { x: number; y: number; text: string } | null = null;
-  paint: ((grid: Uint8Array, cols: number, rows: number, cw: number, ch: number, time: number) => void) | null = null;
   focus = { x: 0, y: 0 };
+  /** The street fills the page. Otherwise, on a wide one, it leaves room for words. */
+  fill = false;
+  private left = { rect: [0, 0, 1, 1] as Rect, at: [0, 0, 1] as [number, number, number], box: [0, 0, 1, 1] as Rect, page: [0, 0, 1, 1] as Rect, focus: { x: 0, y: 0 }, dim: 0 };
+  private burst = false;
   private from = FAINT; private turned = 1;
   private gl: GL; private sense: Program; private state: Program; private see: Program; private ink: Program;
   private tex: Record<string, WebGLTexture> = {}; private hist: WebGLTexture; private fbo: WebGLFramebuffer; private flip = 0; private head = 0; private owed = 0;
@@ -361,7 +366,7 @@ export class Stage {
   forget(): void {
     const gl = this.gl;
     gl.deleteTexture(this.hist); this.hist = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hist); gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG8, SIDE, SIDE, DEPTH);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.hist); gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RG8, SIDE, SIDE, DEPTH + 1);
     for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, p, gl.LINEAR);
     for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, p, gl.CLAMP_TO_EDGE);
     for (const k of ["a0", "a1", "b0", "b1"]) { this.make(k, gl.LINEAR); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, SIDE, SIDE, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(SIDE * SIDE * 4)); }
@@ -420,9 +425,9 @@ export class Stage {
   }
 
   setSource(s: Source | null): void { this.src = s; this.seen = -1; this.lay(); }
-  private lay(): void {
+  lay(): void {
     const s = this.src; if (!s?.video.videoWidth) return;
-    const vw = s.video.videoWidth / (s.packed ? 2 : 1), vh = s.video.videoHeight, wide = s.packed && this.width > this.height * 1.15;
+    const vw = s.video.videoWidth / (s.packed ? 2 : 1), vh = s.video.videoHeight, wide = s.packed && !this.fill && this.width > this.height * 1.15;
     // On a wide page the street stands to the right of the words, whole.
     const k = wide ? Math.max((this.height * 1.1) / vh, (this.width * 0.66) / vw) : Math.max(this.width / vw, this.height / vh), w = vw * k, h = vh * k;
     this.rect = [wide ? this.width - w : (this.width - w) / 2, (this.height - h) * (s.packed ? 0.12 : 0.5), w, h];
@@ -453,7 +458,7 @@ export class Stage {
 
   /** Let go of everything on screen. It comes away in holes, then all at once. */
   crumble(x: number, y: number): void {
-    if (this.scene !== FORM) this.compute();
+    this.compute();
     const cx = x / this.cw, cy = y / this.ch;
     const all = this.read(), spare = 1 - Math.min(1, (this.cols * this.rows * 0.15) / Math.max(1, all.length));
     this.loose = all.map(([gx, gy, g, b]) => {
@@ -464,9 +469,24 @@ export class Stage {
     this.phase = "fall"; this.settle = 0; this.since = this.clock; this.scene = NOTHING;
   }
 
-  /** Pick the heap up and set it down as something else. */
-  gather(scene: number): void {
-    this.scene = scene; if (scene === NAME) { this.zoom = 1; this.through = 0; }
+  /** Letters come down as they arrive, and lie where they land. */
+  rain(share: number): void {
+    if (this.phase !== "fall") { this.loose = []; this.heap = new Int16Array(this.cols); this.phase = "fall"; this.settle = 0; this.since = this.clock; this.scene = NOTHING; }
+    const want = Math.min(3200, this.cols * this.rows * 0.09) * share, { cols, rows } = this, any = () => Math.random();
+    while (this.loose.length < want) this.loose.push({ x: Math.min(cols - 1, Math.max(0, cols * (0.5 + (any() + any() + any() - 1.5) * 0.24))), y: -any() * rows * 0.12, vx: (any() - 0.5) * cols * 0.12, vy: rows * (0.5 + any() * 0.7), g: 1 + Math.floor(any() * (FIRST.length - 1)), b: 90 + any() * 165, wait: 0, down: false, fx: 0, fy: 0, tx: 0, ty: 0, tg: 0, tb: 0, go: 0, seed: any() });
+  }
+
+  /** The camera leaves this moment by way of somebody in it. What is seen after this is behind them. */
+  leave(b: { x: number; y: number; w: number; h: number }, fx: number, fy: number): void {
+    const gl = this.gl, [x, y, w, h] = this.toPage(b);
+    this.left = { rect: [...this.rect], at: [this.pan.x, this.pan.y, this.dolly], box: [b.x, b.y, b.w, b.h], page: [x, y, w, h], focus: { x: x + w * fx, y: y + h * fy }, dim: this.dim };
+    gl.viewport(0, 0, SIDE, SIDE); this.film(DEPTH);
+    this.scene = THROUGH; this.zoom = 1; this.through = 0; this.boxes = [];
+  }
+
+  /** Pick the heap up and set it down as something else. A burst goes up first, and comes down as it. */
+  gather(scene: number, burst = false): void {
+    this.burst = burst; this.scene = scene; if (scene === NAME) { this.zoom = 1; this.through = 0; }
     this.compute();
     const will = this.read(), have = this.loose; if (!have.length) { this.phase = ""; this.settle = 1; return; }
     have.sort((a, b) => a.x - b.x + (a.seed - b.seed) * this.cols * 0.3);
@@ -476,7 +496,8 @@ export class Stage {
       const p = have[Math.floor((i * have.length) / n)], w = will.length ? will[Math.floor((i * will.length) / n)] : null;
       const extra = i > 0 && have[Math.floor(((i - 1) * have.length) / n)] === p;
       const spare = !!w && i > 0 && will[Math.floor(((i - 1) * will.length) / n)] === w;
-      next.push({ ...p, fx: p.x, fy: p.y, tx: w ? w[0] : p.x, ty: w ? w[1] : p.y, tg: w && !spare ? w[2] : 0, tb: w ? w[3] : 0, b: extra ? 0 : p.b, go: Math.random() * 0.34 + (this.rows - p.y) * 0.002, seed: Math.random() });
+      next.push({ ...p, fx: p.x, fy: p.y, tx: w ? w[0] : p.x, ty: w ? w[1] : p.y, tg: w && !spare ? w[2] : 0, tb: w ? w[3] : 0, b: extra && !burst ? 0 : p.b, go: Math.random() * 0.34 + (this.rows - p.y) * 0.002, seed: Math.random(),
+        mx: (p.x + (w ? w[0] : p.x)) / 2 + (Math.random() - 0.5) * this.cols * 0.5, my: Math.min(p.y, w ? w[1] : p.y) - (0.1 + Math.random()) * this.rows * 0.42 });
     }
     this.loose = next; this.phase = "gather"; this.settle = 0; this.since = this.clock;
   }
@@ -488,7 +509,8 @@ export class Stage {
       const i = Math.round(x), j = Math.round(y); if (!g || b < 8 || i < 0 || j < 0 || i >= cols || j >= rows) return;
       const at = (j * cols + i) * 4; if (grid[at + 1] <= b) { grid[at] = g; grid[at + 1] = b; }
     };
-    const other = (p: Loose, rate: number) => 1 + ((Math.floor(t * rate + p.seed * 97) * 31 + Math.floor(p.seed * 997)) % (FIRST.length - 1));
+    const long = this.burst ? 1.45 : 1, wave = (p: Loose) => { const w = WAVES[Math.min(WAVES.length - 1, Math.floor(t / 0.17 + p.seed * 0.7))]; return w.length ? w[Math.floor(p.seed * 997) % w.length] : other(p, 16); };
+    const other = (p: Loose, rate: number): number => 1 + ((Math.floor(t * rate + p.seed * 97) * 31 + Math.floor(p.seed * 997)) % (FIRST.length - 1));
     let moving = 0;
     for (const p of this.loose) {
       if (this.phase === "fall") {
@@ -507,15 +529,16 @@ export class Stage {
         if (!p.down) moving++;
         put(p.x, p.y, p.down || t < p.wait ? p.g : other(p, 14), p.b);
       } else {
-        const u = Math.min(1, Math.max(0, (t - p.go) / 0.62)), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        const u = Math.min(1, Math.max(0, (t - p.go) / (0.62 * long))), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
         if (u < 1) moving++;
-        p.x = p.fx + (p.tx - p.fx) * e; p.y = p.fy + (p.ty - p.fy) * e - Math.sin(u * Math.PI) * rows * 0.05 * p.seed;
+        if (this.burst) { const k = Math.pow(u, 0.8), a = (1 - k) * (1 - k), m = 2 * k * (1 - k); p.x = a * p.fx + m * p.mx! + k * k * p.tx; p.y = a * p.fy + m * p.my! + k * k * p.ty; }
+        else { p.x = p.fx + (p.tx - p.fx) * e; p.y = p.fy + (p.ty - p.fy) * e - Math.sin(u * Math.PI) * rows * 0.05 * p.seed; }
         if (u >= 1) put(p.tx, p.ty, p.tg, p.tb * (1 - this.settle));
-        else put(p.x, p.y, u > 0 ? other(p, 16) : p.g, u > 0 ? Math.max(p.b, p.tg ? p.tb * u : p.b * (1 - u)) : p.b);
+        else put(p.x, p.y, u > 0 ? (this.burst ? wave(p) : other(p, 16)) : p.g, u > 0 ? Math.max(p.b, p.tg ? p.tb * u : p.b * (1 - u)) : p.b);
       }
     }
     // What they are becoming may be moving, so it takes over as they land.
-    if (this.phase === "gather") this.settle = Math.min(1, Math.max(0, (t - 0.5) / 0.62));
+    if (this.phase === "gather") this.settle = Math.min(1, Math.max(0, (t - 0.5 * long) / 0.62));
     if (!moving && this.phase === "gather" && this.settle >= 1) { this.phase = ""; this.loose = []; }
     this.put("over");
   }
@@ -548,17 +571,23 @@ export class Stage {
     gl.drawBuffers(b ? [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1] : [gl.COLOR_ATTACHMENT0]);
   }
 
-  private remember(): void {
+  /** Put what is in front of the camera into one layer of the memory. */
+  private film(layer: number): void {
     const gl = this.gl;
-    this.head = (this.head + 1) % DEPTH;
-    gl.viewport(0, 0, SIDE, SIDE);
     // The layer about to be written must not be bound for reading.
     gl.activeTexture(gl.TEXTURE0 + 2); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); gl.activeTexture(gl.TEXTURE0 + 4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.hist, 0, this.head); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.hist, 0, layer); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     this.bind(this.sense, ["video", "mask"]); gl.uniform1f(this.sense.u("uPacked"), this.src?.packed ? 1 : 0); gl.uniform1f(this.sense.u("uWhole"), this.whole ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private remember(): void {
+    const gl = this.gl;
+    this.head = (this.head + 1) % DEPTH;
+    gl.viewport(0, 0, SIDE, SIDE);
+    this.film(this.head);
     const r = this.flip, w = (this.flip ^= 1);
     this.target(this.tex[`a${w}`], this.tex[`b${w}`]);
     this.bind(this.state, [`a${r}`, `b${r}`], true); gl.uniform1f(this.state.u("uFade"), STEP / Math.max(0.2, this.alter[0]));
@@ -574,7 +603,6 @@ export class Stage {
       write(x, y - this.ch * 0.8, `id ${String(b.id % 100).padStart(2, "0")} `);
       if (b.hot) write(x, y + h + this.ch * 0.9, `x${Math.round(x + w / 2)} y${Math.round(y + h / 2)} `);
     }
-    if (this.note) write(this.note.x, this.note.y, ` ${this.note.text} `);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex.caption);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cols, rows, 0, gl.RED, gl.UNSIGNED_BYTE, d);
   }
@@ -591,7 +619,9 @@ export class Stage {
     gl.uniform4f(p.u("uRect"), ...this.rect); gl.uniform1f(p.u("uMirror"), this.src?.mirror ? 1 : 0); gl.uniform1f(p.u("uDolly"), this.dolly);
     gl.uniform2f(p.u("uPan"), this.pan.x, this.pan.y); gl.uniform2f(p.u("uView"), this.width, this.height); gl.uniform2f(p.u("uCell"), this.cw, this.ch);
     gl.uniform1f(p.u("uTime"), this.clock); gl.uniform1i(p.u("uScene"), this.scene); gl.uniform4fv(p.u("uQuiet"), this.hush()); gl.uniform1f(p.u("uScan"), this.scan);
-    gl.uniform4f(p.u("uZoom"), this.focus.x, this.focus.y, this.zoom, this.through);
+    const l = this.left, f = this.scene === THROUGH ? l.focus : this.focus;
+    gl.uniform4f(p.u("uZoom"), f.x, f.y, this.zoom, this.through);
+    gl.uniform4f(p.u("uLeft"), ...l.rect); gl.uniform4f(p.u("uLeftBox"), ...l.box); gl.uniform3f(p.u("uLeftAt"), ...l.at); gl.uniform1f(p.u("uLeftDim"), l.dim);
     gl.uniform1f(p.u("uSplit"), this.split); gl.uniform1f(p.u("uDim"), this.dim); gl.uniform1i(p.u("uLookA"), this.split > -1e5 ? this.above : this.from); gl.uniform1i(p.u("uLookB"), this.look); gl.uniform1f(p.u("uTurn"), this.turned); gl.uniform1fv(p.u("uAlter"), this.alter);
     const list = this.boxes.slice(0, BOXES); gl.uniform1i(p.u("uBoxes"), list.length);
     if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => this.toPage(b))); gl.uniform1iv(p.u("uBoxLook"), list.map((b) => (b.on > 0.6 ? b.look : FAINT))); gl.uniform1iv(p.u("uBoxId"), list.map((b) => b.id % 100)); }
@@ -602,7 +632,7 @@ export class Stage {
   warm(): void {
     const { scene, gl } = this, px = new Uint8Array(4);
     this.remember();
-    for (const k of [WATCH, NAME]) { this.scene = k; this.compute(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+    for (const k of [WATCH, THROUGH, NAME]) { this.scene = k; this.compute(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
     this.scene = scene; this.frame(0);
   }
 
@@ -612,25 +642,16 @@ export class Stage {
     if (this.upload()) { this.owed = Math.min(this.owed + dt, STEP * 3); while (this.owed >= STEP) { this.owed -= STEP; this.remember(); } }
     this.alter[7] = 0.85 * Math.sin(this.clock * 0.55);
     if (this.phase) this.carry(Math.min(dt, 0.033));
-    if (this.scene === FORM && this.paint) this.form(); else if (this.scene !== NOTHING) this.compute();
+    if (this.scene !== NOTHING) this.compute();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     const p = this.ink; this.bind(p, ["cells", "over", "atlas"]); gl.uniform1f(p.u("uSettle"), this.phase ? this.settle : 1);
     gl.uniform2i(p.u("uCellPx"), ...this.cellPx); gl.uniform2i(p.u("uSize"), this.canvas.width, this.canvas.height); gl.uniform1f(p.u("uDpr"), this.dpr);
-    const list = this.scene === WATCH ? this.boxes.slice(0, BOXES) : []; gl.uniform1i(p.u("uBoxes"), list.length); gl.uniform1f(p.u("uLines"), this.lines); gl.uniform4fv(p.u("uQuiet"), this.hush());
-    if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => this.toPage(b))); gl.uniform1fv(p.u("uBoxOn"), list.map((b) => b.on)); }
+    // The box round whoever the camera goes through opens as it gets there.
+    const l = this.left, f = l.focus, z = this.zoom, list: { on: number; at: Rect }[] = this.scene === WATCH ? this.boxes.slice(0, BOXES).map((b) => ({ on: b.on, at: this.toPage(b) }))
+      : this.scene === THROUGH ? [{ on: 1, at: [f.x + (l.page[0] - f.x) * z, f.y + (l.page[1] - f.y) * z, l.page[2] * z, l.page[3] * z] }] : [];
+    gl.uniform1i(p.u("uBoxes"), list.length); gl.uniform1f(p.u("uLines"), this.lines); gl.uniform4fv(p.u("uQuiet"), this.hush());
+    if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => b.at)); gl.uniform1fv(p.u("uBoxOn"), list.map((b) => b.on)); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
-  private form(): void {
-    const { grid, cols, rows, note } = this; this.paint!(grid, cols, rows, this.cw, this.ch, this.clock);
-    if (note) { const s = ` ${note.text} `, j = Math.floor(note.y / this.ch), i0 = Math.round(note.x / this.cw); for (let k = 0; k < s.length; k++) { const i = i0 + k; if (i < 0 || j < 0 || i >= cols || j >= rows) continue; const e = (j * cols + i) * 4; grid[e] = G(s[k]); grid[e + 1] = 255; } }
-    // The words keep a clearing round them, and it has no edge.
-    const soft = 60;
-    for (const [x, y, w, h] of this.quiet) for (let j = Math.max(0, Math.floor((y - soft) / this.ch)); j < Math.min(rows, (y + h + soft) / this.ch); j++) for (let i = Math.max(0, Math.floor((x - soft) / this.cw)); i < Math.min(cols, (x + w + soft) / this.cw); i++) {
-      const px = i * this.cw, py = j * this.ch, far = Math.hypot(Math.max(x - px, px - x - w, 0), Math.max(y - py, py - y - h, 0));
-      if ((Math.abs(Math.sin(i * 127.1 + j * 311.7) * 43758.5) % 1) >= far / soft) grid[(j * cols + i) * 4] = 0;
-    }
-    this.put("cells");
   }
 
   dispose(): void { this.src = null; this.gl.getExtension("WEBGL_lose_context")?.loseContext(); }

@@ -2,35 +2,43 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Movement, Shapes, Street, type Seen } from "@/lib/trace/follow";
-import { Form } from "@/lib/trace/form";
 import { LOOKS } from "@/lib/trace/looks";
 import { Recorder, type Take } from "@/lib/trace/recorder";
 import { Segmenter } from "@/lib/trace/segment";
-import { FAINT, FORM, NAME, NOTHING, Stage, WATCH, type Box, type Source } from "@/lib/trace/stage";
+import { FAINT, NAME, NOTHING, Stage, WATCH, type Box, type Source } from "@/lib/trace/stage";
 import { Result } from "./Result";
 import css from "./trace.module.css";
 
 /**
  * AFTERTRACE.
  *
- * It opens on a turning form: everybody who crossed one street, as the paths
- * they took. Go in and it comes apart, falls, gets up as the name, and the way
- * through the name is into that street. Going down the page puts one effect
- * after another over the same people. At the end they all fall down, and what
- * gets up again is you.
+ * Letters come down as the page arrives, get up as the name, and the way
+ * through the name is into a street. The camera picks somebody, goes through
+ * them into the next moment, picks somebody else, and ends where the page
+ * begins. Going down it puts one effect after another over the same people. At
+ * the end they all fall down, and what gets up again is you.
  *
  * The picture itself is never shown. Not the street's, and not a visitor's.
  */
 
-type Step = "intro" | "going" | "page" | "yours";
+type Step = "intro" | "page" | "yours";
 type Rec = "" | "count" | "on";
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 /** The order effects are given out in on the street, most unlike each other first. */
 const DEAL = [5, 1, 0, 4, 3, 2, 6];
-/** Where the street's camera cuts, in seconds. */
-const CUTS = [3.71, 5.42, 9.79, 11.5];
-const OPENS = 5.45, LONGEST = { camera: 15, clip: 30 };
+/**
+ * The walk in. Each stretch is one shot of the street: where it starts and how
+ * fast it runs, how long the camera stays, and who it leaves through (their
+ * number, and where in their box to aim). The last is where the page lives.
+ */
+const OPENS = 5.45;
+const WALK = [
+  { from: 0.12, rate: 1, stay: 1.15, who: 1, at: [0.5, 0.5], deep: 16 },
+  { from: 3.76, rate: 0.6, stay: 1.05, who: 16, at: [0.52, 0.34], deep: 44 },
+  { from: OPENS, rate: 1 },
+];
+const LAND = 0.32, HOLD = 1.8, DIVE = 1.75, PASS = 1.25, LONGEST = { camera: 15, clip: 30 };
 
 /** The street, with how much of it has arrived. Falls back to letting the video load itself. */
 async function fetchStreet(url: string, on: (share: number) => void): Promise<string> {
@@ -46,7 +54,7 @@ export function Aftertrace(): JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null), film = useRef<HTMLVideoElement>(null), own = useRef<HTMLVideoElement>(null);
   const root = useRef<HTMLElement>(null), line = useRef<HTMLDivElement>(null), meter = useRef<HTMLElement>(null);
   /** What the page asks of the picture. Filled in once there is one. */
-  const does = useRef({ enter: (_x?: number, _y?: number, _short?: boolean) => {}, yours: (_s: Source) => {}, back: () => {} });
+  const does = useRef({ skip: () => {}, yours: (_s: Source) => {}, back: () => {} });
   const cam = useRef<{ stream?: MediaStream; seg?: Segmenter; shapes?: Shapes; moves?: Movement; found?: number; url?: string }>({});
   const rec = useRef<{ r: Recorder; from: number; most: number } | null>(null), finish = useRef(() => {});
   /** Goes up whenever a picture is let go of, so an answer that comes too late is thrown away. */
@@ -54,7 +62,6 @@ export function Aftertrace(): JSX.Element {
   const facing = useRef<"user" | "environment">("user"), hold = useRef(false);
 
   const [step, setStep] = useState<Step>("intro");
-  const [ready, setReady] = useState(false);
   const [look, setLook] = useState(0);
   const [told, setTold] = useState("");
   const [from, setFrom] = useState<"camera" | "clip">("camera");
@@ -71,11 +78,11 @@ export function Aftertrace(): JSX.Element {
     const cv = canvas.current!, street = film.current!, main = root.current!;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches, thumb = matchMedia("(pointer: coarse)").matches;
     setTouch(thumb);
-    let raf = 0, dead = false, s: Stage | null = null, tracks: Street | null = null, form: Form | null = null, url = "", source: Source = { video: street, packed: true, mirror: false };
-    let at: "load" | "form" | "fall" | "short" | "name" | "dive" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
-    let got = 0, shown = 0, turn = 0.4, drift = 0, push = 0;
+    let raf = 0, dead = false, s: Stage | null = null, tracks: Street | null = null, url = "", source: Source = { video: street, packed: true, mirror: false };
+    let at: "load" | "name" | "dive" | "walk" | "through" | "short" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
+    let got = 0, shown = 0, full = 0, leg = 0, all = false, hurry = false;
     let lockAt = 0, aimAt = 0, subject = -1, arrived = 0, mouse: { x: number; y: number } | null = null;
-    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false, cued = false;
+    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false;
     let tops: number[] = [], says: DOMRect[] = [];
     const root0 = getComputedStyle(main), mono = root0.getPropertyValue("--font-mono") || "monospace", display = root0.getPropertyValue("--font-display") || "sans-serif";
     const enterStep = (n: typeof at) => { at = n; since = clock; };
@@ -121,8 +128,8 @@ export function Aftertrace(): JSX.Element {
       s!.boxes.push({ id: p.id, x: p.x, y: p.y, w: p.w, h: p.h, look: DEAL.find((d) => !used.has(d)) ?? DEAL[p.id % 7], on: still ? 1 : 0 }); lockAt = clock;
     };
     /** The camera is on a motor: it eases to whoever it has chosen, and holds. */
-    const steer = (b: Box | undefined, dt: number, dolly: number) => {
-      const k = still ? 0 : 1 - Math.exp(-dt * 1.1), wide = W > 1000, g = s!;
+    const steer = (b: Box | undefined, dt: number, dolly: number, middle = false) => {
+      const k = still ? 0 : 1 - Math.exp(-dt * 1.1), wide = W > 1000 && !middle, g = s!;
       g.dolly += ((b ? dolly : 1) - g.dolly) * k;
       const to = b ? g.aim(b.x + b.w / 2, b.y + b.h * 0.42, W * (wide ? 0.6 : 0.56), H * (wide ? 0.46 : 0.36), g.dolly) : g.aim(0.5, 0.4, W / 2, H * 0.4, g.dolly);
       g.pan = { x: g.pan.x + (to.x - g.pan.x) * k, y: g.pan.y + (to.y - g.pan.y) * k };
@@ -132,6 +139,7 @@ export function Aftertrace(): JSX.Element {
     const lens = () => {
       const g = s!, y = scrollY, n = tops.length;
       g.quiet = []; for (let i = 0; i < n - 1; i++) if (says[i].top - y < H && says[i].bottom - y > 0) g.quiet.push(clear(says[i], y));
+      const room = still ? 1 : ease(clamp((clock - arrived) / 0.7)); if (room < 1) g.quiet = g.quiet.map(([a, b, w, h]) => [a - 60, b + h * (1 - room) + 60 * (1 - room), w * room, h * room]);
       let up = 0; while (up < n - 1 && tops[up + 1] - y <= 0) up++;
       const edge = up < n - 1 ? tops[up + 1] - y : 1e5, of = (i: number) => (i === 0 ? FAINT : i === n - 1 ? 99 : i - 1);
       g.above = of(up); g.look = of(Math.min(n - 1, up + 1)); g.split = edge < H ? edge : 1e5;
@@ -157,6 +165,16 @@ export function Aftertrace(): JSX.Element {
       g.lines = flat ? 1 : 0; steer(flat ? alive : undefined, dt, up > 0 ? 1.22 : 1.14);
     };
 
+    /** Start one shot of the street, seen from its beginning. */
+    const shot = (n: number) => {
+      const g = s!, w = WALK[n]; leg = n; street.playbackRate = w.rate; street.currentTime = w.from;
+      g.fill = n < WALK.length - 1; g.lay(); g.dolly = 1; g.pan = n < WALK.length - 1 ? g.aim(0.5, 0.52, W / 2, H / 2, 1) : { x: 0, y: 0 };
+      g.dim = 0; g.boxes = []; g.quiet = []; g.above = g.look = FAINT; g.split = 1e5; subject = -1;
+    };
+    /** What is behind the letter, or behind somebody: first through them, then instead of them. */
+    const into = (u: number, deep: number) => { const g = s!; g.zoom = Math.exp((0.14 * u + 0.86 * ease(u)) * Math.log(deep)); g.through = clamp((u - 0.12) / 0.36) + clamp((u - 0.62) / 0.34); };
+    const arrive = () => { arrived = clock; street.playbackRate = 1; s!.fill = false; s!.lay(); s!.scene = WATCH; enterStep("page"); setStep("page"); };
+
     const tick = (time: number) => {
       if (dead) return;
       raf = requestAnimationFrame(tick);
@@ -166,27 +184,37 @@ export function Aftertrace(): JSX.Element {
         shown = Math.min(got, shown + dt * 1.15);
         if (line.current) line.current.style.width = `${shown * 100}%`;
         if (!s) return;
-        if (shown >= 1) { enterStep("form"); setReady(true); main.dataset.ready = ""; }
+        if (!still && !hold.current) s.rain(shown);
+        if (shown >= 1 && !hold.current) full += dt;
+        if (all && full > (still || hurry ? 0 : LAND)) {
+          main.dataset.ready = "";
+          if (still || hurry) { if (still) arrive(); else enterStep("short"); }
+          else { s.gather(NAME, true); enterStep("name"); }
+        }
       }
-      if (!s || (hold.current && at === "page") || now.current.take) return;
+      if (!s || (hold.current && at !== "wait" && at !== "yours") || now.current.take) return;
       const g = s; clock += dt;
       const t = clock - since, c = cam.current;
-      if (at === "form") {
-        const say = main.querySelector("[data-first]")?.getBoundingClientRect();
-        g.scene = FORM; g.quiet = say ? [[say.left - 24, say.top - 14, say.width + 48, H - say.top + 80]] : [];
-        if (!still) { push += (((mouse ? mouse.x / W - 0.5 : 0) * 1.5) - push) * (1 - Math.exp(-dt * 3)); turn += dt * (0.5 + push); drift += dt * 0.42; }
-        g.note = t < 2 || still ? null : mouse ? { x: mouse.x + 14, y: mouse.y + 4, text: "click" } : thumb ? { x: W / 2 - 14, y: H * 0.42, text: "tap" } : null;
-      } else if (at === "fall" && t > 1.18) {
-        g.pan = { x: 0, y: 0 }; g.dolly = 1.16; g.above = FAINT; g.look = FAINT; g.split = 1e5; g.gather(NAME); enterStep("name");
-      } else if (at === "short" && t > 1.05) {
-        lens(); g.gather(WATCH); arrived = clock; enterStep("page"); setStep("page");
-      } else if (at === "name" && t > 1.62) {
-        enterStep("dive");
+      if (at === "name") {
+        if (t > HOLD) { shot(0); enterStep("dive"); }
       } else if (at === "dive") {
-        const u = clamp(t / 2.3); if (!cued && u > 0.26) { cued = true; street.currentTime = OPENS; }   // the longest shot, from its start
-        const e = 0.12 * u + 0.88 * ease(u);
-        g.dim = 0; g.scene = NAME; g.zoom = Math.exp(e * Math.log(150)); g.through = clamp((u - 0.30) / 0.34); g.dolly = 1.0 + 0.16 * (1 - e);
-        if (u >= 1) { arrived = clock; g.scene = WATCH; enterStep("page"); setStep("page"); }
+        const u = clamp(t / DIVE); into(u, 150); steer(undefined, dt, 1, true);
+        if (u >= 1) { g.scene = WATCH; enterStep("walk"); }
+      } else if (at === "walk") {
+        // Somebody is picked out of the crowd, and everybody else recedes.
+        const w = WALK[leg], seen = follow(dt, 0), p = seen.find((q) => q.id === w.who);
+        if (p && t > 0.12 && !g.boxes.length) { take_(p); g.boxes[0].look = 0; g.boxes[0].hot = true; }
+        g.dim = clamp((t - 0.15) / 0.7); steer(g.boxes[0], dt, 1.3, true);
+        if (t > w.stay!) {
+          if (g.boxes[0]) { g.leave(g.boxes[0], w.at![0], w.at![1]); shot(leg + 1); enterStep("through"); }
+          else { shot(WALK.length - 1); arrive(); }
+        }
+      } else if (at === "through") {
+        const u = clamp(t / PASS), end = leg === WALK.length - 1; into(u, WALK[leg - 1].deep!);
+        if (!end) steer(undefined, dt, 1, true);
+        if (u >= 1) { if (end) arrive(); else { g.scene = WATCH; enterStep("walk"); } }
+      } else if (at === "short") {
+        if (t > 0.5) { shot(WALK.length - 1); g.gather(WATCH); arrive(); }
       } else if (at === "page") page(dt);
       else if (at === "wait" || at === "yours") {
         const v = own.current!; c.seg?.push(v);
@@ -198,7 +226,6 @@ export function Aftertrace(): JSX.Element {
         if (at === "wait") { if (still || (t > 1.1 && ((c.seg && c.seg.coverage > 0.015) || whole || t > 6))) { if (still) g.scene = WATCH; else g.gather(WATCH); enterStep("yours"); setWaiting(false); } }
         else { follow(dt, 4); g.split = -1e6; g.lines = now.current.look === 7 ? 0 : 1; g.turnTo(now.current.look); steer(undefined, dt, 1); }
       }
-      if (at !== "form") g.note = null;
       g.frame(dt);
       const r = rec.current;
       if (r) { r.r.frame(); const u = (performance.now() - r.from) / 1000 / r.most; if (meter.current) meter.current.style.transform = `scaleX(${clamp(u)})`; if (u >= 1) finish.current(); }
@@ -216,38 +243,35 @@ export function Aftertrace(): JSX.Element {
 
     const make = () => {
       s = new Stage(cv, mono, display); s.setSource(source); layout();
-      s.paint = (grid, cols, rows, cw, ch, time) => {
-        const t = clock - since, slim = W <= 640, breath = still ? 0.9 : 0.8 + 0.2 * Math.sin(time * 0.37 + 0.6);
-        form?.draw(grid, cols, rows, { at: 5.0 + drift, span: slim ? 8.4 : 7.2, turn, wind: 3.7 + (still ? 0 : 1.5 * Math.sin(time * 0.23)), wide: Math.min(cols * 0.45, (H * 0.56) / cw) * breath, thick: 1.05, grow: still ? 1 : clamp((t - 0.1) / 3), time });
-        void ch;
-      };
       s.warm();
       if (at === "page" || at === "yours") { s.scene = WATCH; pile = false; }
+      else if (at !== "load") { shot(WALK.length - 1); arrive(); }
     };
 
     const begin = async () => {
       const share = { film: 0, rest: 0 }, tell = () => { got = share.film * 0.85 + share.rest * 0.15; };
       raf = requestAnimationFrame(tick);
       const some = <T,>(p: Promise<T>) => p.then((v) => { share.rest += 1 / 3; tell(); return v; });
-      const [src, t] = await Promise.all([
-        fetchStreet("/street/crowd.mp4", (v) => { share.film = v; tell(); }), some(Street.load("/street/crowd.json")),
-        some(document.fonts.load(`500 20px ${mono}`)), some(document.fonts.load(`700 80px ${display}`)),
-      ]);
+      // The letters can come down before there is a street, but not before there are letters.
+      const film = fetchStreet("/street/crowd.mp4", (v) => { share.film = v; tell(); }), who = some(Street.load("/street/crowd.json")); film.catch(() => {}); who.catch(() => {});
+      await Promise.all([some(document.fonts.load(`500 20px ${mono}`)), some(document.fonts.load(`700 80px ${display}`))]);
+      if (dead) return; make();
+      [url, tracks] = await Promise.all([film, who]);
       if (dead) return;
-      url = src; tracks = t; form = new Form(t.tracks, t.frames, t.fps, CUTS);
-      street.src = src; make(); got = 1;
-      street.addEventListener("loadedmetadata", () => { street.currentTime = OPENS; layout(); }, { once: true });
-      void street.play().catch(() => {});
+      street.addEventListener("loadedmetadata", () => { street.currentTime = at === "load" ? WALK[0].from : street.currentTime; layout(); }, { once: true });
+      street.src = url; got = 1;
+      // A phone saving power will not play anything until it is touched.
+      const play = () => street.play().catch((e) => { if ((e as Error).name === "NotAllowedError") addEventListener("pointerdown", () => { if (!hold.current) void street.play().catch(() => {}); }, { once: true }); });
+      await Promise.race([play(), new Promise((o) => setTimeout(o, 1200))]);
+      all = true;
     };
-    begin().catch((e) => { console.error(e); setBroken("this browser could not draw the moving picture. a recent Chrome, Safari or Firefox can."); setReady(true); setStep("page"); });
+    begin().catch((e) => { console.error(e); setBroken("this browser could not draw the moving picture. a recent Chrome, Safari or Firefox can."); setStep("page"); });
 
     does.current = {
-      enter: (x, y, short) => {
-        if (at !== "form" || !s) return;
-        void street.play().catch(() => {}); if (short || still) street.currentTime = OPENS; s.quiet = []; s.note = null;
-        s.pan = { x: 0, y: 0 }; s.dolly = 1; s.above = s.look = FAINT; s.split = 1e5;
-        if (still) { s.scene = WATCH; arrived = clock; enterStep("page"); setStep("page"); return; }
-        s.crumble(x ?? W / 2, y ?? H * 0.45); if (short) fallen = true; enterStep(short ? "short" : "fall"); setStep("going");
+      skip: () => {
+        if (at === "page" || at === "short" || at === "wait" || at === "yours") return;
+        fallen = true; if (at === "load" || !s) { hurry = true; return; }
+        s.quiet = []; s.boxes = []; if (!s.loosened) s.crumble(W / 2, H * 0.45); enterStep("short");
       },
       yours: (next) => {
         if (!s) return; const g = s;
@@ -266,7 +290,7 @@ export function Aftertrace(): JSX.Element {
     // A phone's address bar coming and going is not a new page.
     const size = () => { if (!thumb || Math.abs(cv.clientWidth - W) > 1 || Math.abs(cv.clientHeight - H) > 160) layout(); else measure(); };
     const lost = (e: Event) => { e.preventDefault(); s = null; }, again = () => { if (!dead) make(); };
-    const hidden = () => { last = 0; slow = count = 0; if (document.hidden && rec.current) finish.current(); };
+    const hidden = () => { last = 0; slow = count = 0; if (at !== "yours" && at !== "wait" && street.src && !hold.current) { if (document.hidden) street.pause(); else void street.play().catch(() => {}); } if (document.hidden && rec.current) finish.current(); };
     const seen = new ResizeObserver(measure); seen.observe(main);
     addEventListener("pointermove", move); document.addEventListener("pointerleave", out); addEventListener("resize", size); document.addEventListener("visibilitychange", hidden);
     cv.addEventListener("webglcontextlost", lost); cv.addEventListener("webglcontextrestored", again);
@@ -353,11 +377,14 @@ export function Aftertrace(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key !== "Escape") return; if (take) again(); else if (step === "yours") { if (recording === "on") finish.current(); else if (recording === "count") setRecording(""); else back(); } else if (step === "intro") does.current.enter(undefined, undefined, true); };
-    addEventListener("keydown", key); return () => removeEventListener("keydown", key);
+    const key = (e: KeyboardEvent) => { if (e.key !== "Escape") return; if (take) again(); else if (step === "yours") { if (recording === "on") finish.current(); else if (recording === "count") setRecording(""); else back(); } else if (step === "intro") does.current.skip(); };
+    // Anybody who starts scrolling wants the page.
+    const wheel = () => { if (step === "intro") does.current.skip(); };
+    addEventListener("keydown", key); addEventListener("wheel", wheel, { passive: true });
+    return () => { removeEventListener("keydown", key); removeEventListener("wheel", wheel); };
   }, [take, step, recording, again, back]);
 
-  const go = (id: string) => { if (step === "intro") does.current.enter(undefined, undefined, true); if (step === "yours") back(); requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches || step !== "page" ? "auto" : "smooth" })); };
+  const go = (id: string) => { if (step === "intro") does.current.skip(); if (step === "yours") back(); requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches || step !== "page" ? "auto" : "smooth" })); };
   const clip = (i?: number, name = "choose a clip") => <label className={css.quiet}>{name}<input type="file" accept="video/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void show(f, i); }} /></label>;
   const status = told || (nobody && step === "yours" ? "nobody found, so it is looking at everything and following what moves." : "");
 
@@ -378,11 +405,8 @@ export function Aftertrace(): JSX.Element {
       )}
 
       {step === "intro" && (
-        <div className={css.first} onClick={(e) => does.current.enter(e.clientX, e.clientY)}>
-          <div data-first className={css.say} data-on={ready}>
-            <p>every strand is one person crossing a street. aftertrace found them, followed them, and kept the path they took. go in to see how, then try it on yourself.</p>
-            <button className={css.main} disabled={!ready} onClick={(e) => { e.stopPropagation(); does.current.enter(); }}>go in</button>
-          </div>
+        <div className={css.first} onClick={() => does.current.skip()}>
+          <button className={css.quiet} onClick={(e) => { e.stopPropagation(); does.current.skip(); }}>skip</button>
         </div>
       )}
 
