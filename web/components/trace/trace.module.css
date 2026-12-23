@@ -17,7 +17,7 @@
 @keyframes gone { from { clip-path: inset(0); } to { clip-path: inset(0 0 0 100%); } }
 
 .first { position: fixed; z-index: 2; inset: 0; cursor: pointer; }
-.first .quiet { position: absolute; right: 24px; bottom: calc(18px + env(safe-area-inset-bottom)); }
+.first .quiet { position: absolute; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); padding: 0 12px; background: #050505; }
 
 .page { position: relative; z-index: 1; visibility: hidden; }
 .root[data-step="page"] .page { visibility: visible; animation: come 0.6s both; }
