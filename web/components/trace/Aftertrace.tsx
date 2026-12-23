@@ -49,6 +49,8 @@ export function Aftertrace(): JSX.Element {
   const does = useRef({ enter: (_x?: number, _y?: number, _short?: boolean) => {}, yours: (_s: Source) => {}, back: () => {} });
   const cam = useRef<{ stream?: MediaStream; seg?: Segmenter; shapes?: Shapes; moves?: Movement; found?: number; url?: string }>({});
   const rec = useRef<{ r: Recorder; from: number; most: number } | null>(null), finish = useRef(() => {});
+  /** Goes up whenever a picture is let go of, so an answer that comes too late is thrown away. */
+  const turn = useRef(0);
   const facing = useRef<"user" | "environment">("user"), hold = useRef(false);
 
   const [step, setStep] = useState<Step>("intro");
@@ -73,7 +75,7 @@ export function Aftertrace(): JSX.Element {
     let at: "load" | "form" | "fall" | "short" | "name" | "dive" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
     let got = 0, shown = 0, turn = 0.4, drift = 0, push = 0;
     let lockAt = 0, aimAt = 0, subject = -1, arrived = 0, mouse: { x: number; y: number } | null = null;
-    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0;
+    let pile = false, fellAt = 0, fallen = still, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false;
     let tops: number[] = [], says: DOMRect[] = [];
     const root0 = getComputedStyle(main), mono = root0.getPropertyValue("--font-mono") || "monospace", display = root0.getPropertyValue("--font-display") || "sans-serif";
     const enterStep = (n: typeof at) => { at = n; since = clock; };
@@ -199,8 +201,16 @@ export function Aftertrace(): JSX.Element {
       g.frame(dt);
       const r = rec.current;
       if (r) { r.r.frame(); const u = (performance.now() - r.from) / 1000 / r.most; if (meter.current) meter.current.style.transform = `scaleX(${clamp(u)})`; if (u >= 1) finish.current(); }
-      // A machine that cannot keep up gets a coarser screen, not a slower picture.
-      if ((at === "page" || at === "yours") && !r && raw < 0.2) { slow += raw; if (++count === 90) { if (slow / 90 > 0.023 && sharp > 1) { sharp = Math.max(devicePixelRatio > 1.5 ? 1.5 : 1, sharp - 0.5); layout(); } slow = count = 0; } }
+      // A machine that cannot keep up gets a coarser screen, if that helps. Where it
+      // does not, the screen itself is slow (a phone saving power), and sharp is better.
+      if ((at === "page" || at === "yours") && !r && !settled && raw < 0.2) {
+        slow += raw;
+        if (++count === 90) {
+          const each = slow / 90; slow = count = 0;
+          if (tried) { if (each > tried * 0.85) { sharp = Math.min(2, devicePixelRatio || 1); layout(); } settled = true; }
+          else if (each > 0.023 && sharp > 1) { tried = each; sharp = Math.max(devicePixelRatio > 1.5 ? 1.5 : 1, sharp - 0.5); layout(); }
+        }
+      }
     };
 
     const make = () => {
@@ -276,6 +286,7 @@ export function Aftertrace(): JSX.Element {
 
   // ── a visitor's own picture ─────────────────────────────────────────────
   const letGo = useCallback(() => {
+    turn.current++;
     const c = cam.current; c.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); c.seg?.close(); if (c.url) URL.revokeObjectURL(c.url); cam.current = {};
     const v = own.current; if (v) { v.onended = null; v.pause(); v.srcObject = null; v.removeAttribute("src"); v.load(); }
     setNobody(false);
@@ -286,7 +297,9 @@ export function Aftertrace(): JSX.Element {
 
   const show = useCallback(async (what: "camera" | File, with_?: number) => {
     const v = own.current!; letGo(); if (with_ !== undefined) setLook(with_);
+    const mine = turn.current, late = () => turn.current !== mine;
     const c = cam.current, camera = what === "camera", seg = new Segmenter();
+    const drop = () => { c.stream?.getTracks().forEach((t) => { t.onended = null; t.stop(); }); seg.close(); };
     // The part that finds people loads while the browser is asking about the camera.
     const finder = seg.start(); finder.catch(() => {});
     try {
@@ -294,25 +307,29 @@ export function Aftertrace(): JSX.Element {
         setTold("waiting for your camera. the picture stays on this device.");
         if (!navigator.mediaDevices?.getUserMedia) throw new Error("none");
         c.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing.current, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        if (late()) { drop(); return; }
         c.stream.getVideoTracks()[0].onended = () => { back(); setTold("the camera stopped."); };
         v.srcObject = c.stream;
       } else { c.url = URL.createObjectURL(what); v.src = c.url; v.loop = true; }
       await v.play();
+      if (late()) { drop(); return; }
       c.seg = seg; c.shapes = new Shapes(); c.moves = new Movement();
       setFrom(camera ? "camera" : "clip"); setPaused(false); setTold("");
       if (with_ !== undefined) now.current.look = with_;
       does.current.yours({ video: v, packed: false, mirror: camera && facing.current === "user", mask: () => seg.mask });
       await finder;
     } catch (e) {
-      const n = (e as Error).name, opened = !!cam.current.seg; if (!opened) seg.close(); letGo(); if (opened) does.current.back();
+      if (late()) { drop(); return; }
+      const n = (e as Error).name, opened = !!cam.current.seg; seg.close(); letGo(); if (opened) does.current.back();
       setTold(opened ? "the part that finds people did not load. check your connection and try again." : what !== "camera" ? "that file would not play as video. an MP4 or MOV should." : n === "NotAllowedError" ? "the camera was not allowed. you can allow it in the address bar, or choose a clip." : "no camera was found. you can choose a clip instead.");
     }
   }, [back, letGo]);
 
   // ── keeping it ──────────────────────────────────────────────────────────
   const start = useCallback(async () => {
-    const r = new Recorder(canvas.current!);
+    const r = new Recorder(canvas.current!), mine = turn.current;
     try { await r.start(); } catch { setRecording(""); setTold("this browser cannot record video. a recent Chrome or Safari can."); return; }
+    if (turn.current !== mine) { r.cancel(); return; }
     const v = own.current!; let most = LONGEST.camera;
     if (cam.current.url) { v.loop = false; v.currentTime = 0; v.onended = () => finish.current(); void v.play(); most = Math.min(LONGEST.clip, v.duration || LONGEST.clip); }
     rec.current = { r, from: performance.now(), most }; setRecording("on");
