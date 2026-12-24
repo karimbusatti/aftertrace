@@ -15,6 +15,7 @@
  * heap and are picked up again as whatever comes next, so there is never a cut.
  */
 
+import { Reel } from "./reel";
 import { World } from "./world";
 
 const TONES = [" ", ".`", "-',:", "_;~^", "=+*<>", "!|/()", "?7LJ[]", "TYVFC1", "ZX3P24", "5KEUOA", "69SDGH", "#WMN8&"];
@@ -128,7 +129,7 @@ float lit(vec2 uv, int age) {
 
 // Each answers: what kind (1 a tone, 2 a certain character), which, how much ink.
 const vec3 NONE = vec3(0.0);
-vec3 tone(float t) { return vec3(1.0, t, 0.40 + 0.60 * smoothstep(0.02, 0.55, t)); }
+vec3 tone(float t) { return vec3(1.0, t, 0.62 + 0.36 * smoothstep(0.02, 0.45, t)); }
 vec3 faint(vec2 uv) { float t = lit(uv, 0); return t > 0.0 ? mix(tone(t), vec3(1.0, 0.04 + 0.26 * t, 0.40 + 0.24 * t), uDim) : NONE; }
 
 vec3 trace(vec2 uv, ivec2 c) {
@@ -238,7 +239,7 @@ vec3 watch(ivec2 c, vec2 px) {
   if (uReal > 0.5) {
     vec4 w = texture(uWorld, px / uGrid);
     if (w.b > 0.02 && w.b > w.g * 0.5) return tone(w.b);
-    if (w.g < 0.5 && w.a > 0.04) bare = vec3(1.0, w.a * 0.8, 0.30 + 0.7 * w.a);
+    if (w.g < 0.5 && w.a > 0.04) bare = vec3(1.0, w.a, 0.94);
   }
   int all = (uSplit > -1e5 ? px.y > uSplit : hash(vec2(c) * 1.7) < uTurn) ? uLookB : uLookA;
   vec3 r = see(own > -2 && all < 0 ? own : all, uv, c, id, col);
@@ -281,7 +282,7 @@ void main() {
 
 const INK = `${HEAD}
 uniform sampler2D uCells, uOver, uAtlas; uniform ivec2 uCellPx, uSize; uniform float uDpr, uSettle;
-uniform int uBoxes; uniform vec4 uBox[${BOXES}], uQuiet[2]; uniform float uBoxOn[${BOXES}], uLines;
+uniform int uBoxes; uniform vec4 uBox[${BOXES}], uQuiet[2]; uniform float uBoxOn[${BOXES}], uLines, uHair;
 out vec4 o;
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 void main() {
@@ -302,9 +303,9 @@ void main() {
     if (edge > 0.0 || edge < -2.0) continue;
     vec2 far = min(css - lo, hi - css); float len = min(16.0, min(b.z, b.w) * 0.28);
     bool corner = max(far.x, far.y) < len;
-    a = max(a, clear * uLines * on * (corner ? 1.0 : edge > -1.0 ? 0.36 : 0.0));
+    a = max(a, clear * uLines * on * (corner ? 1.0 : edge > -1.0 ? uHair : 0.0));
   }
-  o = vec4(mix(vec3(0.020), vec3(0.95, 0.95, 0.93), a), 1.0);
+  o = vec4(mix(vec3(0.0941), vec3(0.965, 0.965, 0.945), a), 1.0);
 }`;
 
 type GL = WebGL2RenderingContext;
@@ -326,7 +327,7 @@ class Program {
 }
 
 type Rect = [number, number, number, number];
-export interface Source { video: HTMLVideoElement; packed: boolean; mirror: boolean; mask?: () => TexImageSource | null }
+export interface Source { video: HTMLVideoElement | Reel; packed: boolean; mirror: boolean; mask?: () => TexImageSource | null }
 /** Somebody being followed. Where they are is in footage, 0 to 1. */
 export interface Box { id: number; x: number; y: number; w: number; h: number; look: number; on: number; hot?: boolean }
 
@@ -337,6 +338,8 @@ export class Stage {
   width = 0; height = 0; cols = 0; rows = 0; cw = 6; ch = 10;
   scene = NOTHING;
   scan = 1e6; look = FAINT; lines = 1;
+  /** How clear the lines are between the corners of a box. */
+  hair = 0.36;
   /** Nobody was found in the picture, so all of it is looked at. */
   whole = false;
   boxes: Box[] = [];
@@ -403,12 +406,12 @@ export class Stage {
     const gl = this.gl, was = [this.cols, this.rows];
     this.width = width; this.height = height; this.dpr = dpr;
     const W = (this.canvas.width = Math.round(width * dpr)), H = (this.canvas.height = Math.round(height * dpr));
-    const fs = fontPx * dpr, cx = Math.max(3, Math.round(fs * 0.6)), cy = Math.max(5, Math.round(fs));
+    const fs = fontPx * dpr, cx = Math.max(3, Math.round(fs * 0.6)), cy = Math.max(5, Math.round(fs * 1.19));
     this.cellPx = [cx, cy]; this.cw = cx / dpr; this.ch = cy / dpr;
     this.cols = Math.ceil(W / cx); this.rows = Math.ceil(H / cy);
     const cv = document.createElement("canvas"); cv.width = cx * GLYPHS.length; cv.height = cy;
-    const c = cv.getContext("2d")!; c.fillStyle = "#fff"; c.textBaseline = "alphabetic"; c.font = `500 ${fs}px ${this.mono}`;
-    Array.from(GLYPHS).forEach((g, i) => { c.save(); c.beginPath(); c.rect(i * cx, 0, cx, cy); c.clip(); c.fillText(g, i * cx + (cx - c.measureText(g).width) / 2, Math.round(cy * 0.8)); c.restore(); });
+    const c = cv.getContext("2d")!; c.fillStyle = "#fff"; c.textBaseline = "alphabetic"; c.font = `400 ${fs * 0.92}px ${this.mono}`;
+    Array.from(GLYPHS).forEach((g, i) => { c.save(); c.beginPath(); c.rect(i * cx, 0, cx, cy); c.clip(); c.fillText(g, i * cx + (cx - c.measureText(g).width) / 2, Math.round(cy * 0.76)); c.restore(); });
     this.make("atlas", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
     this.make("cells", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     this.make("over", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -423,12 +426,12 @@ export class Stage {
   }
 
   private word(): void {
-    const gl = this.gl, tall = this.height > this.width * 1.1, lines = tall ? ["after", "trace"] : ["aftertrace"];
+    const gl = this.gl, lines = ["after", "trace"];
     const k = Math.min(2, 2048 / Math.max(this.width, this.height));
     const cv = document.createElement("canvas"); cv.width = Math.round(this.width * k); cv.height = Math.round(this.height * k);
     const c = cv.getContext("2d")!, font = (s: number) => `700 ${s}px ${this.display}`;
     c.font = font(100);
-    const size = (100 * cv.width * 0.8) / Math.max(...lines.map((l) => c.measureText(l).width));
+    const size = Math.min((100 * cv.width * 0.84) / Math.max(...lines.map((l) => c.measureText(l).width)), cv.height * 0.42);
     c.font = font(size); c.fillStyle = "#fff"; c.textAlign = "center"; c.filter = `blur(${Math.max(1, this.cw * k * 0.22)}px)`;
     const tallness = size * 0.62, lead = size * 0.86, y0 = cv.height * 0.47 + tallness / 2 - ((lines.length - 1) * lead) / 2;
     lines.forEach((l, i) => c.fillText(l, cv.width / 2, y0 + i * lead));
@@ -577,13 +580,14 @@ export class Stage {
   }
 
   private upload(): boolean {
-    if (this.real) { this.lay(); this.world.draw(this.clock, this.tex.word); return true; }
-    const s = this.src, v = s?.video; if (!s || !v || v.readyState < 2 || !v.videoWidth) return false;
+    if (this.real) { this.lay(); this.world.draw(this.clock); return true; }
+    const s = this.src, v = s?.video; if (v instanceof Reel) v.step();
+    if (!s || !v || v.readyState < 2 || !v.videoWidth) return false;
     if (v.currentTime === this.seen) return true;
     if (this.seen < 0) this.lay();
     this.seen = v.currentTime;
     const gl = this.gl; gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex.video); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
+    gl.bindTexture(gl.TEXTURE_2D, this.tex.video); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v instanceof Reel ? v.picture! : v);
     const m = s.mask?.(); if (m) { gl.bindTexture(gl.TEXTURE_2D, this.tex.mask); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m); }
     return true;
   }
@@ -682,7 +686,7 @@ export class Stage {
     // The box round whoever the camera goes through opens as it gets there.
     const l = this.left, f = l.focus, z = this.zoom, list: { on: number; at: Rect }[] = this.scene === WATCH ? this.boxes.slice(0, BOXES).map((b) => ({ on: b.on, at: this.toPage(b) }))
       : this.scene === THROUGH ? [{ on: 1, at: [f.x + (l.page[0] - f.x) * z, f.y + (l.page[1] - f.y) * z, l.page[2] * z, l.page[3] * z] }] : [];
-    gl.uniform1i(p.u("uBoxes"), list.length); gl.uniform1f(p.u("uLines"), this.lines); gl.uniform4fv(p.u("uQuiet"), this.hush());
+    gl.uniform1i(p.u("uBoxes"), list.length); gl.uniform1f(p.u("uLines"), this.lines); gl.uniform1f(p.u("uHair"), this.hair); gl.uniform4fv(p.u("uQuiet"), this.hush());
     if (list.length) { gl.uniform4fv(p.u("uBox"), list.flatMap((b) => b.at)); gl.uniform1fv(p.u("uBoxOn"), list.map((b) => b.on)); }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }

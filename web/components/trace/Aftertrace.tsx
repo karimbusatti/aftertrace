@@ -4,20 +4,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Movement, Shapes, Street, type Seen } from "@/lib/trace/follow";
 import { LOOKS } from "@/lib/trace/looks";
 import { Recorder, type Take } from "@/lib/trace/recorder";
+import { Reel, starts } from "@/lib/trace/reel";
 import { Segmenter } from "@/lib/trace/segment";
 import { FAINT, NAME, NOTHING, Stage, WATCH, type Box, type Source } from "@/lib/trace/stage";
-import { fetchPerson, type Eye } from "@/lib/trace/world";
+import { fetchScan, PEOPLE, type Eye, type Person, type Scan } from "@/lib/trace/world";
 import { Result } from "./Result";
 import css from "./trace.module.css";
 
 /**
  * AFTERTRACE.
  *
- * Letters come down as the page arrives and get up as the name. The name closes
- * round somebody, the camera goes in through it and all the way round them, and
- * comes to rest where the page begins. Going down the page takes the camera
- * round them again, under one effect after another, and then through them, to
- * everybody else. At the end they all fall down, and what gets up again is you.
+ * Letters come down as the page arrives and get up as the name. The camera goes
+ * in through the name, past people standing in a room, and round one of them on
+ * a block. They fall down, and what gets up out of the heap is a street full of
+ * people walking. Going down the page takes the camera through one of those, to
+ * somebody turning under one effect after another, and then out to everybody
+ * again. At the end they all fall down, and what gets up is you.
  *
  * The picture itself is never shown. Not the street's, and not a visitor's.
  */
@@ -30,18 +32,20 @@ const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 
 const DEAL = [5, 1, 0, 4, 3, 2, 6];
 /** Where the street is when the camera comes through. */
 const OPENS = 5.45;
-const HOLD = 1.7, RING = 6.5, PASS = 1.35, LAND = 0.32, LONGEST = { camera: 15, clip: 30 };
-/** The page: them, the eight, everybody, and you. */
+const HOLD = 1.75, DIVE = 1.1, ROOM = 2.05, STAND = 2.5, FALL = 1.15, PASS = 1.35, LAND = 0.32, LONGEST = { camera: 15, clip: 30 };
+/** The page: the street, the eight, the street again, and you. */
 const CROWD = LOOKS.length + 1, END = CROWD + 1;
 /** Where the camera stands for each part of the page: round, up, how far, how high it looks. */
 const EYES: [number, number, number, number][] = [
-  [0, 0.07, 4.0, 0.93], [0.7, 0.10, 3.7, 0.93], [1.5, 0.04, 2.25, 1.26], [2.3, -0.10, 3.1, 1.02], [3.1, 0.05, 3.7, 0.93],
-  [3.9, 0.03, 1.75, 1.42], [4.7, 0.42, 5.0, 0.80], [5.5, 0.05, 4.6, 0.93], [6.28, 0.14, 4.1, 0.95],
+  [0, 0.05, 3.7, 0.94], [0.5, 0.05, 3.45, 0.92], [1.0, 0.03, 2.5, 1.22], [1.5, -0.04, 3.2, 0.98], [2.0, 0.04, 3.45, 0.94],
+  [2.5, 0.02, 2.1, 1.38], [3.0, 0.16, 4.4, 0.90], [3.5, 0.04, 3.9, 0.92], [4.0, 0.08, 3.1, 0.94], [4.0, 0.08, 3.4, 0.94],
 ];
-/** The two who are only there to be told apart. */
-const OTHERS = (i: number) => ({ who: i, x: i === 1 ? -0.95 : 1.0, z: i === 1 ? 0.75 : 0.55, turn: i * 2.1, on: 0 });
-/** What the first page shows, one after another, a line passing down them each time. */
-const SHOWS = [FAINT, 1, 6, 3, 5, 2, 0, 4];
+/** Who is under each effect, and who is in the room. */
+const CAST = [0, 3, 2, 1, 3, 1, 0, 1];
+const who = (i: number) => CAST[Math.min(CAST.length - 1, Math.max(0, i))] % PEOPLE.length;
+const IN_ROOM = (k: number): Person[] => [
+  { who: 0, x: -1.36 * k, z: 0.25, turn: 2.5, on: 1 }, { who: 1, x: 0.02, z: -0.42, turn: 0.35, on: 1 }, { who: 2, x: 1.24 * k, z: 0.2, turn: -1.0, on: 1 }, { who: 3, x: 2.3 * k, z: -2.2, turn: -0.5, on: 1 },
+];
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 const smooth = (v: number, a: number, b: number) => { const k = clamp((v - a) / (b - a)); return k * k * (3 - 2 * k); };
 
@@ -49,7 +53,7 @@ export function Aftertrace(): JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null), film = useRef<HTMLVideoElement>(null), own = useRef<HTMLVideoElement>(null);
   const root = useRef<HTMLElement>(null), line = useRef<HTMLDivElement>(null), meter = useRef<HTMLElement>(null);
   /** What the page asks of the picture. Filled in once there is one. */
-  const does = useRef({ skip: () => {}, yours: (_s: Source) => {}, back: () => {}, wake: () => {} });
+  const does = useRef({ skip: () => {}, yours: (_s: Source) => {}, back: () => {}, hold: (_on: boolean) => {} });
   const cam = useRef<{ stream?: MediaStream; seg?: Segmenter; shapes?: Shapes; moves?: Movement; found?: number; url?: string }>({});
   const rec = useRef<{ r: Recorder; from: number; most: number } | null>(null), finish = useRef(() => {});
   /** Goes up whenever a picture is let go of, so an answer that comes too late is thrown away. */
@@ -70,20 +74,21 @@ export function Aftertrace(): JSX.Element {
   const now = useRef({ look, recording, take }); now.current = { look, recording, take };
 
   useEffect(() => {
-    const cv = canvas.current!, street = film.current!, main = root.current!;
+    const cv = canvas.current!, main = root.current!, gone = new AbortController();
+    let street: HTMLVideoElement | Reel = film.current!;
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches, thumb = matchMedia("(pointer: coarse)").matches;
     setTouch(thumb);
-    let raf = 0, dead = false, s: Stage | null = null, tracks: Street | null = null, url = "", source: Source = { video: street, packed: true, mirror: false };
-    let at: "load" | "name" | "ring" | "short" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
+    let raf = 0, dead = false, s: Stage | null = null, tracks: Street | null = null, source: Source = { video: street, packed: true, mirror: false };
+    let at: "load" | "name" | "dive" | "room" | "stand" | "heap" | "short" | "page" | "wait" | "yours" = "load", since = 0, clock = 0, last = 0;
     let got = 0, shown = 0, full = 0, all = false, hurry = false;
     /** Whether the page is among everybody, when the camera left for there, and whether there is a there yet. */
-    let crowd = false, passing = -1, ready = false, asked = false;
+    let crowd = false, passing = -1, deep = 60, fine = 0, ready = false, late = false, asked = false;
     /** How fast they turn. A push, or a scroll, adds to it and wears off. */
     let spin = 0, held: { x: number; id: number } | null = null, wasY = 0, lean = { x: 0, y: 0 };
-    let scan = { from: FAINT, to: FAINT, at: -9 }, show = 0, eye: Eye | null = null;
+    let eye: Eye | null = null;
     let lockAt = 0, aimAt = 0, subject = -1, arrived = 0, mouse: { x: number; y: number } | null = null;
     let pile = false, fellAt = 0, W = 0, H = 0, sharp = Math.min(2, devicePixelRatio || 1), slow = 0, count = 0, tried = 0, settled = false;
-    let tops: number[] = [], says: DOMRect[] = [], beats: [number, number][] = [], told_ = false, met = 0, sheet = 9.4, from = 10;
+    let tops: number[] = [], says: DOMRect[] = [], met = 0;
     const root0 = getComputedStyle(main), mono = root0.getPropertyValue("--font-mono") || "monospace", display = root0.getPropertyValue("--font-display") || "sans-serif";
     const enterStep = (n: typeof at) => { at = n; since = clock; };
 
@@ -97,7 +102,7 @@ export function Aftertrace(): JSX.Element {
     const layout = () => {
       if (!s) return;
       W = cv.clientWidth; H = cv.clientHeight;
-      const type = W <= 640 ? 7 : W > 2300 ? 10 : W > 1800 ? 9 : 8, most = Math.sqrt(6.2e6 / (W * H));
+      const type = (W <= 640 ? 9.2 : W > 2300 ? 18 : W > 1800 ? 15.5 : 13.4) * mix(1, 0.62, fine), most = Math.sqrt(6.2e6 / (W * H));
       s.resize(W, H, Math.max(1, Math.min(sharp, most)), type); measure();
     };
     const clear = (r: DOMRect, y: number): [number, number, number, number] => [r.left - 40, r.top - y - 14, r.width + 80, r.height + 40];
@@ -106,7 +111,7 @@ export function Aftertrace(): JSX.Element {
     const follow = (dt: number, max: number): Seen[] => {
       if (!s) return [];
       const g = s, c = cam.current;
-      const seen: Seen[] = c.seg && c.shapes ? (c.seg.ready ? c.shapes.at(g.whole && c.moves ? c.moves.canvas : c.seg.mask, clock) : []) : tracks?.at(street.currentTime) ?? [];
+      const seen: Seen[] = c.seg && c.shapes ? (c.seg.ready ? c.shapes.at(g.whole && c.moves ? c.moves.canvas : c.seg.mask, clock) : []) : (ready && tracks?.at(street.currentTime)) || [];
       const by = new Map(seen.map((p) => [p.id, p]));
       g.boxes = g.boxes.filter((b) => by.has(b.id)).map((b) => { const p = by.get(b.id)!; return { ...b, x: p.x, y: p.y, w: p.w, h: p.h, on: Math.min(1, b.on + dt / 0.3) }; });
       if (g.boxes.length >= max || clock - lockAt < 0.16) return seen;
@@ -135,10 +140,6 @@ export function Aftertrace(): JSX.Element {
       g.pan = { x: g.pan.x + (to.x - g.pan.x) * k, y: g.pan.y + (to.y - g.pan.y) * k };
     };
 
-    /** Pass a line down them, and leave them under another effect. */
-    const pass = (to: number) => { scan = { from: scan.to, to, at: clock }; };
-    const under = () => { const g = s!, u = still ? 1 : (clock - scan.at) / 0.85; g.above = scan.to; g.look = u < 1 ? scan.from : scan.to; g.split = u < 1 ? H * (1.08 * u - 0.04) : 1e5; };
-
     /** How far down the page is, in parts, and what the words keep clear. */
     const place = () => {
       const g = s!, y = scrollY, n = tops.length;
@@ -159,48 +160,58 @@ export function Aftertrace(): JSX.Element {
       const g = s!, y = scrollY, dy = y - wasY; wasY = y; if (still) return;
       if (!held) spin += (0.62 - spin) * (1 - Math.exp(-dt * 1.5));
       spin = Math.min(9, Math.max(-9, spin + dy * 0.006));
-      g.world.people.forEach((p, i) => { p.turn += dt * (i ? 0.3 * (i % 2 ? -1 : 1) : spin * most); });
+      g.world.people.forEach((p, i) => { p.turn += dt * (i ? 0.3 * (i % 2 ? -1 : 1) : spin * most); }); g.world.table = g.world.people[0]?.turn ?? 0;
       const k = 1 - Math.exp(-dt * 3), m = mouse; lean = { x: mix(lean.x, m ? m.x / W - 0.5 : 0, k), y: mix(lean.y, m ? m.y / H - 0.5 : 0, k) };
     };
     /** A box round each of them, where it really is. */
-    const hold_ = (dt: number, on: boolean) => {
+    const hold_ = (dt: number, on: boolean, hot = true) => {
       const g = s!, was = g.boxes; g.boxes = [];
-      if (on) g.world.people.forEach((p, i) => { const e = g.world.extent(i); if (!e) return; const old = was.find((b) => b.id === i + 1); g.boxes.push({ id: i + 1, ...g.toMemory([e[0] - 10, e[1] - 10, e[2] + 20, e[3] + 20]), look: FAINT, on: still ? 1 : Math.min(1, (old?.on ?? 0) + dt / 0.35), hot: !i }); });
+      if (on) g.world.people.forEach((p, i) => { const e = g.world.extent(i); if (!e || e[0] + e[2] < 0 || e[0] > W) return; const old = was.find((b) => b.id === i + 1); g.boxes.push({ id: i + 1, ...g.toMemory([e[0] - 10, e[1] - 10, e[2] + 20, e[3] + 20]), look: FAINT, on: still ? 1 : Math.min(1, (old?.on ?? 0) + dt / 0.35), hot: hot && !i }); });
     };
     /** Somebody else stands there too, while they are being told apart. */
     const others = (part: number) => { const p = s!.world.people, on = smooth(part, 5.35, 5.85) * (1 - smooth(part, 6.25, 6.7)); if (p[1]) p[1].on = on; if (p[2]) p[2].on = on; };
-    /** What is behind somebody: first through them, then instead of them. */
+    /** What is behind the name, or behind somebody: first through them, then instead of them. */
     const into = (u: number, deep: number) => { const g = s!; g.zoom = Math.exp((0.14 * u + 0.86 * ease(u)) * Math.log(deep)); g.through = clamp((u - 0.12) / 0.36) + clamp((u - 0.62) / 0.34); };
-    const meet = () => { const g = s!; crowd = true; g.swap(false); g.boxes = []; g.dolly = 1; g.pan = { x: 0, y: 0 }; g.above = g.look = FAINT; g.split = 1e5; g.dim = 0; subject = -1; met = clock; };
-    const alone = () => { const g = s!; crowd = false; g.swap(true); g.boxes = []; g.dim = 0; g.lines = 1; eye = null; };
+    const plain = () => { const g = s!; g.boxes = []; g.dolly = 1; g.pan = { x: 0, y: 0 }; g.above = g.look = FAINT; g.split = 1e5; g.dim = 0; g.lines = 1; g.caption = ""; };
+    const meet = () => { crowd = true; plain(); s!.swap(false); subject = -1; met = clock; };
+    const alone = () => {
+      crowd = false; plain(); const g = s!, w = g.world; g.swap(true); eye = null; w.set = "stand"; w.cut = 1e5; w.dust = 1;
+      w.people = [{ who: who(0), x: 0, z: 0, turn: w.table, on: 1 }, { who: 2, x: -1.05, z: 0.7, turn: 2, on: 0 }, { who: 3, x: 1.1, z: 0.5, turn: 4, on: 0 }];
+    };
+    /** Whether this part of the page is the street. */
+    const street_ = () => ready && (tops[1] - scrollY > H * 0.58 || tops[CROWD] - scrollY < H * 0.58);
+    const play_ = () => { if (street.paused && !asked) { asked = true; void street.play().catch(() => {}); } };
 
     const page = (dt: number) => {
-      const g = s!, { up, edge, part } = place(), y = scrollY, last_ = tops.length - 1;
-      const down = tops[END] - y < H * (pile ? 0.72 : 0.55), there = ready && tops[CROWD] - y < H * 0.58;
+      const g = s!, { up, edge, part } = place(), last_ = tops.length - 1;
+      const down = tops[END] - scrollY < H * (pile ? 0.72 : 0.55), there = street_();
       // The street only runs while it is near.
-      if (ready && !hold.current) { if (part > CROWD - 1.6 && street.paused && !asked) { asked = true; void street.play().catch(() => {}); } else if (part < CROWD - 1.8 && !street.paused) { street.pause(); asked = false; } }
+      if (ready && !hold.current) { if (crowd || part < 1.4 || part > CROWD - 1.6) play_(); else if (!street.paused) { street.pause(); asked = false; } }
       if (passing >= 0) {
-        const u = clamp((clock - passing) / PASS); into(u, 60); turn_(0);
+        const u = clamp((clock - passing) / PASS); into(u, deep); if (!crowd) { look(eyeAt(part)); others(part); cast(up, edge); } turn_(crowd ? 0 : dt);
         if (u < 1) return; passing = -1; g.scene = WATCH;
       }
       if (still) { g.scene = down ? NOTHING : WATCH; if (there !== crowd) { if (there) meet(); else alone(); } }
-      else if (!pile && g.scene === WATCH && !g.loosened && (down || (crowd && !there))) { pile = true; fellAt = clock; g.boxes = []; g.crumble(W * 0.6, H * 0.3); }
-      else if (pile && !down && clock - fellAt > 1.05) { pile = false; if (there) meet(); else alone(); place(); if (!there) { look(eyeAt(part)); g.above = g.look = up ? Math.min(7, up - 1) : FAINT; } g.gather(WATCH); }
-      else if (!pile && there && !crowd && !g.loosened) {
-        // Through them, to everybody.
-        const e = g.world.extent(0); if (e) { g.leave(g.toMemory(e), 0.5, 0.3); street.currentTime = OPENS; meet(); passing = clock; return; }
+      else if (!pile && g.scene === WATCH && !g.loosened && down) { pile = true; fellAt = clock; g.boxes = []; g.crumble(W * 0.6, H * 0.3); }
+      else if (pile && !down && clock - fellAt > 1.05) { pile = false; if (there) meet(); else { alone(); look(eyeAt(part)); cast(up, edge); } g.gather(WATCH); }
+      else if (!pile && there !== crowd && !g.loosened) {
+        // Through somebody, to whoever is behind them.
+        const e = crowd ? null : g.world.extent(0), b = crowd ? [...g.boxes].sort((a, c) => (c.hot ? 9 : c.h) - (a.hot ? 9 : a.h))[0] : e && g.toMemory(e);
+        if (b) {
+          const wide = g.toPage(b)[2]; deep = Math.min(260, Math.max(40, (5.5 * Math.hypot(W, H)) / wide)); g.leave(b, 0.5, 0.34); passing = clock;
+          if (there) { street.currentTime = OPENS; meet(); } else { alone(); look(eyeAt(part)); }
+          return;
+        }
+        if (there) meet(); else alone();
       }
       if (pile) { turn_(dt); return; }
       if (!crowd) {
         const to = eyeAt(part), k = still ? 1 : 1 - Math.exp(-dt * 7), e = (eye ??= { ...to });
         for (const n of Object.keys(to) as (keyof Eye)[]) e[n] = mix(e[n], to[n], k);
-        turn_(dt); others(part); look(e);
-        if (up === 0 && !still && clock - scan.at > 3.1 && edge >= H) { show = (show + 1) % SHOWS.length; pass(SHOWS[show]); }
-        const of = (i: number) => (i === 0 ? scan.to : Math.min(7, i - 1));
-        if (up === 0 && edge >= H) under(); else { g.above = of(up); g.look = of(up + 1); g.split = edge < H && up + 1 < CROWD ? edge : 1e5; }
+        turn_(dt); others(part); look(e); cast(up, edge);
         const flat = g.above !== 7 && (g.look !== 7 || edge > H * 0.5); g.lines = flat ? 1 : 0; g.dim = 0;
         g.caption = g.above >= 0 ? LOOKS[g.above].name : "";
-        hold_(dt, clock - arrived > 0.1); return;
+        hold_(dt, true); return;
       }
       g.caption = ""; g.dim = still ? 1 : clamp((clock - met - 0.5) / 1.3); g.above = g.look = up >= last_ ? 99 : FAINT; g.split = 1e5; g.lines = 1;
       const seen = follow(dt, clock - met < 0.4 ? 0 : W <= 640 ? 4 : 6);
@@ -214,20 +225,24 @@ export function Aftertrace(): JSX.Element {
       g.boxes.forEach((b) => { b.hot = b.id === subject; });
       steer(alive, dt, 1.16);
     };
+    /** Who stands there, and under what. Where one part of the page meets the next, so do they. */
+    const cast = (up: number, edge: number) => {
+      const g = s!, w = g.world, of = (i: number) => (i < 1 ? 0 : Math.min(7, i - 1)), meets = edge < H && up + 1 < CROWD && up > 0;
+      g.above = of(up); g.look = meets ? of(up + 1) : of(up); g.split = meets ? edge : 1e5; if (w.people[0]) w.people[0].who = who(of(up)); w.below = who(of(up + 1)); w.cut = meets ? edge : 1e5;
+    };
 
-    const arrive = () => { arrived = clock; const g = s!; crowd = false; g.world.gone = 1; g.world.bend = 1; g.world.people[0].on = 1; g.world.dust = 1; if (!g.real) g.swap(true); g.scene = WATCH; if (!eye) look(eyeAt(0)); enterStep("page"); setStep("page"); };
+    const arrive = () => { arrived = clock; const g = s!; g.hair = 0.36; if (fine < 1) { fine = 1; layout(); } if (!crowd && !street_()) alone(); else meet(); g.scene = WATCH; place(); if (!g.real) play_(); else look(eyeAt(0)); enterStep("page"); setStep("page"); };
 
-    /** In through the name, and all the way round whoever is standing in it. */
-    const round = (t: number, dt: number) => {
-      const g = s!, w = g.world, to = eyeAt(0), back = ease(clamp((t - 4.2) / 2.2)), near = W > H * 1.05 ? 1.62 : 2.0, lift = clamp((t - 3.75) / 1.25);
-      w.bend = Math.max(0.0001, ease(clamp((t - 0.05) / 2.1))); w.ring -= dt * 0.8 * smooth(t, 0.4, 1.7); w.gone = lift < 1 ? 0 : 1;
-      // Once the camera is in, the ring opens so that it can go round inside it. Then it lifts off.
-      w.wide = sheet * mix(1, W > H * 1.05 ? 2.6 : 3.9, smooth(t, 0.9, 2.5)); w.middle = 1.25 + 8.5 * lift * lift * lift;
-      w.people[0].on = clamp((t - 0.3) / 0.9); w.dust = clamp((t - 0.4) / 1.4);
-      const inn = ease(clamp(t / 2.7)), far = Math.exp(mix(Math.log(from), Math.log(near), inn)) * (1 + 0.12 * smooth(t, 2.7, 4.6));
-      const y = mix(1.25, mix(1.05, 1.44, smooth(t, 2.2, 4.0)), smooth(t, 0.8, 2.4)), pitch = 0.20 * smooth(t, 0.9, 2.3) - 0.30 * smooth(t, 2.4, 3.9);
-      look({ yaw: Math.PI * 2 * (smooth(t, 0.9, 6.4) * 0.6 + ease(clamp((t - 0.9) / 5.5)) * 0.4) + mix(0, to.yaw, back), pitch: mix(pitch, to.pitch, back), far: Math.exp(mix(Math.log(far), Math.log(to.far), back)), x: 0, y: mix(y, to.y, back), z: 0, sx: to.sx * back, sy: to.sy * back });
-      turn_(dt, -0.55 * (1 - back) + back);
+    /** The room. The camera comes in at them, drifts, and is pulled aside. */
+    const room = (t: number, dt: number) => {
+      const w = s!.world, wide = W > H * 1.05, go = clamp((t - DIVE * 0.55) / (ROOM + DIVE * 0.45)), pull = Math.pow(go, 2.6);
+      look({ yaw: mix(-0.10, 0.02, go) + 0.20 * pull, pitch: 0.02, far: mix(wide ? 4.3 : 6.2, wide ? 3.35 : 4.9, 1 - Math.pow(1 - clamp(t / 1.7), 3)), x: 0.86 * pull * (wide ? 1 : 0.6), y: wide ? 0.88 : 0.95, z: 0, sx: 0, sy: 0 });
+      w.people.forEach((p, i) => { p.turn += dt * [0.10, -0.06, 0.12, 0.1][i]; });
+    };
+    /** One of them on a block, and the camera going round. */
+    const stand = (t: number) => {
+      const wide = W > H * 1.05, aside = (1 - smooth(t, 0.35, 1.15)) * (wide ? 0.46 : 0.22);
+      look({ yaw: -2.0 + 1.25 * t + 0.18 * t * t, pitch: 0.02, far: (wide ? 3.95 : 4.6) + 0.12 * t, x: 0, y: 0.98, z: 0, sx: -aside, sy: 0 });
     };
 
     const tick = (time: number) => {
@@ -251,15 +266,21 @@ export function Aftertrace(): JSX.Element {
       const g = s; clock += dt;
       const t = clock - since, c = cam.current;
       if (at === "name") {
-        if (t > HOLD) { g.swap(true); g.scene = WATCH; g.dim = 0; g.boxes = []; g.quiet = []; scan = { from: FAINT, to: FAINT, at: -9 }; sheet = g.world.wide = W > H * 1.05 ? 9.4 : 6.2; from = g.world.start; g.world.middle = 1.25; g.world.gone = 0; g.world.ring = 0; beats = [[2.35, 1], [3.2, 5], [4.05, 0], [4.9, FAINT]]; enterStep("ring"); round(0, 0); }
-      } else if (at === "ring") {
-        round(t, dt); if (beats.length && t > beats[0][0]) pass(beats.shift()![1]);
-        under(); g.lines = 1; hold_(dt, t > 5);
-        if (t > 4.7) { if (arrived <= since) arrived = clock; place(); }
-        if (t > 5.2 && !told_) { told_ = true; setStep("page"); }
-        if (t > RING) { const was = arrived; arrive(); arrived = was; }
+        if (t > HOLD) { plain(); g.swap(true); g.world.set = "room"; g.world.cut = 1e5; g.world.people = IN_ROOM(W > H * 1.05 ? 1 : 0.5); g.quiet = []; g.hair = 0; enterStep("dive"); into(0, 150); room(0, 0); }
+      } else if (at === "dive" || at === "room") {
+        const all_ = at === "dive" ? t : t + DIVE; room(all_, dt);
+        if (at === "dive") { const u = clamp(t / DIVE); into(u, 150); if (u >= 1) { g.scene = WATCH; enterStep("room"); } }
+        else { hold_(dt, t > 0.12, false); if (t > ROOM) { alone(); g.world.people[0].who = who(0); g.world.table = g.world.people[0].turn = 0; enterStep("stand"); stand(0); } }
+      } else if (at === "stand") {
+        stand(t); if (t > 0.5) hold_(dt, true);
+        if (t > STAND) { g.boxes = []; g.quiet = []; g.crumble(W * 0.5, H * 0.42); street.currentTime = OPENS; enterStep("heap"); }
+      } else if (at === "heap") {
+        // It sees them larger and coarser at first. As they fall, it sharpens.
+        const f = Math.min(1, Math.floor(clamp((t - 0.22) / 0.62) * 4) / 3); if (f > fine) { fine = f; layout(); }
+        if (t > 0.3) { if (arrived <= since) { arrived = clock; setStep("page"); } place(); if (ready) play_(); }
+        if (t > FALL && (ready || late || t > 5)) { const was = arrived; arrive(); arrived = was; g.gather(WATCH); }
       } else if (at === "short") {
-        if (t > 0.5) { g.swap(true); arrive(); g.above = g.look = FAINT; g.gather(WATCH); }
+        if (t > 0.5) { arrive(); g.gather(WATCH); }
       } else if (at === "page") page(dt);
       else if (at === "wait" || at === "yours") {
         const v = own.current!; c.seg?.push(v);
@@ -288,44 +309,43 @@ export function Aftertrace(): JSX.Element {
 
     const make = () => {
       s = new Stage(cv, mono, display); s.setSource(source); layout();
-      kept.forEach((k, i) => { if (!k) return; s!.world.add(i, ...k); s!.world.people[i] = i ? OTHERS(i) : { who: 0, x: 0, z: 0, turn: 0, on: 1 }; });
-      s.warm();
-      if (at === "page" || at === "yours") { s.scene = WATCH; pile = false; }
-      else if (at !== "load") arrive();
+      kept.forEach((k, i) => { if (k) s!.world.add(i, k); });
+      s.world.set = "room"; s.world.people = IN_ROOM(1); s.swap(true); s.warm(); s.swap(false);
+      if (at === "yours" || at === "wait") { s.scene = WATCH; pile = false; }
+      else if (at !== "load") { pile = false; arrive(); }
     };
 
-    let kept: [ArrayBuffer, ImageBitmap][] = [];
+    /** Where the street comes from. */
+    const use = (f: HTMLVideoElement | Reel) => { const ours = source.video === street; street = f; asked = false; if (ours) { source = { video: f, packed: true, mirror: false }; s?.setSource(source); } };
+    /** Where pictures cannot be decoded one by one, an ordinary video. Until it runs there is somebody turning in its place. */
+    const film_ = () => {
+      const v = film.current!; ready = false; use(v); v.src = "/street/crowd.mp4"; v.currentTime = OPENS;
+      starts(v, () => { late = true; }, gone.signal).then(() => { if (dead) return; if (!crowd) v.pause(); asked = false; ready = true; }, () => { late = true; });
+    };
+    const kept: Scan[] = [];
     const begin = async () => {
-      let fonts = 0, body = 0; const tell = () => { got = Math.min(1, fonts * 0.3 + body * 0.7); };
+      let part_ = 0; const all_ = 2 + PEOPLE.length, some = <T,>(p: Promise<T>) => p.then((v) => { got = ++part_ / all_; return v; });
       raf = requestAnimationFrame(tick);
-      const some = <T,>(p: Promise<T>) => p.then((v) => { fonts += 0.5; tell(); return v; });
       // The letters can come down before there is anybody, but not before there are letters.
-      const who = fetchPerson(0, (v) => { body = v; tell(); }); who.catch(() => {});
-      await Promise.all([some(document.fonts.load(`500 20px ${mono}`)), some(document.fonts.load(`700 80px ${display}`))]);
+      const people = PEOPLE.map((_, i) => some(fetchScan(i)).then((k) => { kept[i] = k; const g = s as Stage | null; if (!dead && g) g.world.add(i, k); })); people.forEach((p) => p.catch(() => {}));
+      await Promise.all([some(document.fonts.load(`400 20px ${mono}`)), some(document.fonts.load(`700 80px ${display}`))]);
       if (dead) return; make();
-      kept[0] = await who; if (dead) return;
-      const g0 = s as Stage | null; if (g0) { g0.world.add(0, ...kept[0]); g0.swap(true); g0.warm(); g0.swap(false); }
-      got = 1; all = true;
-      // Everybody else can come while the first one is being looked at.
-      void Promise.all([1, 2].map(async (i) => { kept[i] = await fetchPerson(i); const g = s as Stage | null; if (dead || !g) return; g.world.add(i, ...kept[i]); g.world.people[i] = OTHERS(i); })).catch(() => {});
+      await Promise.all(people); if (dead) return; all = true;
+      // The street comes while the rest is being looked at.
+      tracks = await Street.load("/street/walk.json"); if (dead) return;
       try {
-        const r = await fetch("/street/crowd.mp4"); if (!r.ok) throw new Error(); url = URL.createObjectURL(await r.blob());
-      } catch { url = "/street/crowd.mp4"; }
-      tracks = await Street.load("/street/crowd.json");
-      if (dead) { if (url.startsWith("blob:")) URL.revokeObjectURL(url); return; }
-      street.addEventListener("loadeddata", () => { ready = true; }, { once: true });
-      street.src = url; street.currentTime = OPENS;
-      // A phone saving power will not play anything until it is touched.
-      street.play().then(() => { if (!crowd) street.pause(); }, (e) => { if ((e as Error).name === "NotAllowedError") addEventListener("pointerdown", () => { if (!hold.current) void street.play().catch(() => {}); }, { once: true }); });
+        const reel = await Reel.open("/street/walk.h264", tracks, OPENS); if (dead) { reel.close(); return; }
+        reel.lost = () => { reel.close(); film_(); }; use(reel); ready = true;
+      } catch { if (!dead) film_(); }
     };
     begin().catch((e) => { if (at !== "load") return; console.error(e); setBroken("the picture did not load. reload the page, or try a recent Chrome, Safari or Firefox."); setStep("page"); });
 
     does.current = {
-      wake: () => { if (crowd) void street.play().catch(() => {}); },
+      hold: (on) => { asked = false; if (on) street.pause(); else if (crowd) play_(); },
       skip: () => {
         if (at === "page" || at === "short" || at === "wait" || at === "yours") return;
         if (at === "load" || !s) { hurry = true; return; }
-        if (told_) { eye = null; arrive(); return; }
+        if (at === "heap") return;
         s.quiet = []; s.boxes = []; if (!s.loosened) s.crumble(W / 2, H * 0.45); enterStep("short");
       },
       yours: (next) => {
@@ -336,7 +356,7 @@ export function Aftertrace(): JSX.Element {
       back: () => {
         if (!s) return; const g = s; source = { video: street, packed: true, mirror: false };
         if (still) g.scene = WATCH; else { g.crumble(W / 2, H * 0.3); pile = true; fellAt = clock; }
-        g.whole = false; g.boxes = []; g.setSource(source); g.forget(); alone(); enterStep("page"); setStep("page");
+        g.whole = false; g.boxes = []; g.setSource(source); g.forget(); if (street_()) meet(); else alone(); enterStep("page"); setStep("page");
       },
     };
 
@@ -351,7 +371,7 @@ export function Aftertrace(): JSX.Element {
     // A phone's address bar coming and going is not a new page.
     const size = () => { if (!thumb || Math.abs(cv.clientWidth - W) > 1 || Math.abs(cv.clientHeight - H) > 160) layout(); else measure(); };
     const lost = (e: Event) => { e.preventDefault(); s = null; }, again = () => { if (!dead) make(); };
-    const hidden = () => { last = 0; slow = count = 0; if (at !== "yours" && at !== "wait" && street.src && !hold.current) { if (document.hidden) { street.pause(); asked = false; } else if (crowd) void street.play().catch(() => {}); } if (document.hidden && rec.current) finish.current(); };
+    const hidden = () => { last = 0; slow = count = 0; if (at !== "yours" && at !== "wait" && ready && !hold.current) { asked = false; if (document.hidden) street.pause(); else if (crowd) play_(); } if (document.hidden && rec.current) finish.current(); };
     const seen = new ResizeObserver(measure); seen.observe(main);
     addEventListener("pointermove", move); addEventListener("pointerdown", grab); addEventListener("pointerup", drop); addEventListener("pointercancel", drop); document.addEventListener("pointerleave", out); addEventListener("resize", size); document.addEventListener("visibilitychange", hidden);
     cv.addEventListener("webglcontextlost", lost); cv.addEventListener("webglcontextrestored", again);
@@ -359,7 +379,7 @@ export function Aftertrace(): JSX.Element {
       dead = true; cancelAnimationFrame(raf); seen.disconnect();
       removeEventListener("pointermove", move); removeEventListener("pointerdown", grab); removeEventListener("pointerup", drop); removeEventListener("pointercancel", drop); document.removeEventListener("pointerleave", out); removeEventListener("resize", size); document.removeEventListener("visibilitychange", hidden);
       cv.removeEventListener("webglcontextlost", lost); cv.removeEventListener("webglcontextrestored", again);
-      if (url.startsWith("blob:")) URL.revokeObjectURL(url); s?.dispose();
+      gone.abort(); if (street instanceof Reel) street.close(); s?.dispose();
     };
   }, []);
 
@@ -369,7 +389,7 @@ export function Aftertrace(): JSX.Element {
     document.documentElement.style.overflow = step === "page" ? "" : "hidden";
     return () => { document.documentElement.style.overflow = ""; };
   }, [step]);
-  useEffect(() => { hold.current = paused; const v = film.current; if (!v?.src) return; if (paused) v.pause(); else does.current.wake(); }, [paused]);
+  useEffect(() => { hold.current = paused; does.current.hold(paused); }, [paused]);
 
   // ── a visitor's own picture ─────────────────────────────────────────────
   const letGo = useCallback(() => {
@@ -398,7 +418,7 @@ export function Aftertrace(): JSX.Element {
         c.stream.getVideoTracks()[0].onended = () => { back(); setTold("the camera stopped."); };
         v.srcObject = c.stream;
       } else { c.url = URL.createObjectURL(what); v.src = c.url; v.loop = true; }
-      await v.play();
+      await starts(v, () => setTold("tap anywhere to start it."));
       if (late()) { drop(); return; }
       c.seg = seg; c.shapes = new Shapes(); c.moves = new Movement();
       setFrom(camera ? "camera" : "clip"); setPaused(false); setTold("");
@@ -495,7 +515,7 @@ export function Aftertrace(): JSX.Element {
             <h2>now you</h2>
             <div className={css.acts}><button className={css.main} onClick={() => void show("camera")}>use my camera</button>{clip()}</div>
             {step === "page" && status && <p>{status}</p>}
-            <p className={css.small}>nothing you show it is uploaded. the people here are computer-made. made by Karim.</p>
+            <p className={css.small}>nothing you show it is uploaded. the street is computer-made, the people who turn are scans by Renderpeople. made by Karim.</p>
           </div>
         </section>
       </div>

@@ -10,11 +10,11 @@ export interface Seen { id: number; x: number; y: number; w: number; h: number; 
 
 export interface Track { at: number; box: number[] }
 export class Street {
-  constructor(readonly fps: number, readonly frames: number, readonly tracks: Track[]) {}
+  constructor(readonly fps: number, readonly frames: number, readonly tracks: Track[], readonly codec: string, readonly sizes: number[], readonly keys: number[]) {}
   static async load(url: string): Promise<Street> {
     const r = await fetch(url); if (!r.ok) throw new Error("the street's tracks did not load");
-    const j = (await r.json()) as { fps: number; frames: number; tracks: Track[] };
-    return new Street(j.fps, j.frames, j.tracks);
+    const j = (await r.json()) as Street;
+    return new Street(j.fps, j.frames, j.tracks, j.codec, j.sizes, j.keys);
   }
   at(time: number): Seen[] {
     const f = time * this.fps, out: Seen[] = [];
