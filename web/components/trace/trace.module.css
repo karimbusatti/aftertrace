@@ -21,11 +21,12 @@
 
 .page { position: relative; z-index: 1; visibility: hidden; }
 .root[data-step="page"] .page { visibility: visible; animation: come 0.6s both; }
-.part { position: relative; height: 100vh; height: 100lvh; }
+.part { position: relative; height: 100vh; height: 100lvh; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
+.part:active { cursor: grabbing; }
 .say { position: absolute; left: 24px; bottom: calc(26px + env(safe-area-inset-bottom)); max-width: min(27rem, calc(100vw - 48px)); }
 .page .say { bottom: calc(26px + 100lvh - 100svh + env(safe-area-inset-bottom)); }
 .say h1, .say h2 { margin: 0; font: 700 clamp(40px, 5.4vw, 92px)/0.95 var(--font-display), sans-serif; letter-spacing: -0.045em; }
-.say h1 { white-space: nowrap; }
+.say h1, .page .say h2 { white-space: nowrap; width: max-content; }
 .say h2 { font-size: clamp(44px, 6.6vw, 112px); }
 .say p { margin: 14px 0 0; font-size: clamp(15px, 0.9vw, 19px); line-height: 1.5; color: #c4c4bd; text-wrap: pretty; }
 .say p:empty { display: none; }

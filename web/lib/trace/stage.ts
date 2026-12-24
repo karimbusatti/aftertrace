@@ -5,6 +5,7 @@
  * comes in is brightness and where the people are, kept for two seconds, and
  * what goes out is characters.
  *
+ *   WORLD  somebody in the round, for when there is no video (world.ts)
  *   SENSE  one more layer of memory: brightness, and person or not
  *   STATE  what persists: where somebody was, which way they moved, what held
  *   LOOK   one character per cell. Each tracked box can have its own effect
@@ -13,6 +14,8 @@
  * Between two scenes the characters are let go on the CPU, fall, lie in a
  * heap and are picked up again as whatever comes next, so there is never a cut.
  */
+
+import { World } from "./world";
 
 const TONES = [" ", ".`", "-',:", "_;~^", "=+*<>", "!|/()", "?7LJ[]", "TYVFC1", "ZX3P24", "5KEUOA", "69SDGH", "#WMN8&"];
 const N = TONES.length;
@@ -34,9 +37,10 @@ precision highp float; precision highp int; precision highp sampler2D; precision
 const QUAD = `${HEAD}void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
 
 const SENSE = `${HEAD}
-uniform sampler2D uVideo, uMask; uniform float uPacked, uWhole;
+uniform sampler2D uVideo, uMask; uniform float uPacked, uWhole; uniform vec4 uRect; uniform vec2 uGrid;
 out vec4 o;
 vec2 film(vec2 uv) {
+  if (uPacked > 1.5) { vec2 at = (uRect.xy + uv * uRect.zw) / uGrid; return at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0 ? vec2(0.0) : texture(uVideo, at).rg; }
   if (uPacked > 0.5) { float x = clamp(uv.x, 0.002, 0.998) * 0.5; return vec2(texture(uVideo, vec2(x, uv.y)).g, texture(uVideo, vec2(x + 0.5, uv.y)).g); }
   return vec2(dot(texture(uVideo, uv).rgb, vec3(0.299, 0.587, 0.114)), max(uWhole, texture(uMask, uv).r));
 }
@@ -46,15 +50,17 @@ void main() {
   o = vec4(s / 4.0, 0.0, 1.0);
 }`;
 
-const MEMORY = `
+/** What is in front of the camera now is looked at directly when it can be: it is sharper than remembering it. */
+const memory = (direct: boolean): string => `
 uniform sampler2DArray uHist; uniform int uHead;
 vec2 past(vec2 uv, int age) {
+${direct ? "  if (uReal > 0.5 && age == 0) return texture(uWorld, (uRect.xy + uv * uRect.zw) / uGrid).rg;" : ""}
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return vec2(0.0);
   int k = uHead - clamp(age, 0, ${DEPTH - 2});
   return texture(uHist, vec3(uv, float(age == ${LEFT} ? ${DEPTH} : k < 0 ? k + ${DEPTH} : k))).rg;
 }`;
 
-const STATE = `${HEAD}${MEMORY}
+const STATE = `${HEAD}${memory(false)}
 uniform sampler2D uS0, uS1; uniform float uFade;
 layout(location = 0) out vec4 s0;   // presence, last tone, motion, direction
 layout(location = 1) out vec4 s1;   // how long a point has held, how strong it is
@@ -89,8 +95,9 @@ const PLACE = `
 uniform vec4 uRect; uniform vec2 uView, uPan; uniform float uDolly, uMirror;
 vec2 place(vec2 px) { vec2 c = uView * 0.5; vec2 uv = ((px - c) / uDolly + c + uPan - uRect.xy) / uRect.zw; if (uMirror > 0.5) uv.x = 1.0 - uv.x; return uv; }`;
 
-const LOOK = `${HEAD}${MEMORY}${PLACE}
-uniform sampler2D uS0, uS1, uWord, uCaption;
+const LOOK = `${HEAD}${PLACE}
+uniform sampler2D uS0, uS1, uWord, uCaption, uWorld; uniform vec2 uGrid; uniform float uReal, uLeftReal, uApart;   // somebody in the round: their light is real, and does not have to be guessed
+${memory(true)}
 uniform vec2 uCell; uniform float uTime;
 uniform int uScene, uFrom[${N}], uCount[${N}];
 uniform vec4 uQuiet[2];                    // where the words are; characters keep out
@@ -108,6 +115,7 @@ vec2 D;                                    // one cell, in footage
 float lit(vec2 uv, int age) {
   vec2 h = past(uv, age);
   if (h.y < 0.5) return 0.0;
+  if ((age == ${LEFT} ? uLeftReal : uReal) > 0.5) return clamp(h.x / h.y, 0.035, 1.0);
   float sum = 0.0, n = 0.0; vec2 g = vec2(0.0);
   for (int i = 0; i < 10; i++) {
     float a = float(i) * 0.6283, r = i % 2 == 0 ? 0.017 : 0.033; vec2 d = vec2(cos(a), sin(a)), q = past(uv + d * r, age);
@@ -185,7 +193,7 @@ vec3 identity(vec2 uv, ivec2 c, int id, int col) {
 }
 vec3 echo(vec2 uv, ivec2 c) {
   for (int k = 0; k < 4; k++) for (int s = 0; s < (k == 0 ? 1 : 2); s++) {
-    float f = float(k); vec2 q = uv + vec2((s == 0 ? 1.0 : -1.0) * f * 0.055, 0.0);
+    float f = float(k); vec2 q = uv + vec2((s == 0 ? 1.0 : -1.0) * f * uApart, 0.0);
     float t = lit(q, int(f * 14.0 * uAlter[6])); if (t <= 0.0) continue;
     if (k == 0) return tone(t);
     if (hash(vec2(c) + f) < f * 0.13) return NONE;
@@ -221,13 +229,20 @@ vec3 see(int look, vec2 uv, ivec2 c, int id, int col) {
   return faint(uv);
 }
 vec3 watch(ivec2 c, vec2 px) {
+  vec3 bare = NONE;
   vec2 uv = place(px);
   // Where the street stops short of the page it comes apart, it has no edge.
-  if (uRect.x > 1.0 && (uSplit < -1e5 || (px.y > uSplit ? uLookB : uLookA) != 7) && hash(vec2(c) * 3.7) > smoothstep(0.0, 0.16, uMirror > 0.5 ? 1.0 - uv.x : uv.x)) return NONE;
+  if (uReal < 0.5 && uRect.x > 1.0 && (uSplit < -1e5 || (px.y > uSplit ? uLookB : uLookA) != 7) && hash(vec2(c) * 3.7) > smoothstep(0.0, 0.16, uMirror > 0.5 ? 1.0 - uv.x : uv.x)) return NONE;
   int id = -1, col = 0, own = -2;
   for (int i = 0; i < uBoxes; i++) { vec4 b = uBox[i]; if (px.x > b.x && px.y > b.y && px.x < b.x + b.z && px.y < b.y + b.w) { id = uBoxId[i]; col = int(b.x / uCell.x); own = uBoxLook[i]; } }
+  if (uReal > 0.5) {
+    vec4 w = texture(uWorld, px / uGrid);
+    if (w.b > 0.02 && w.b > w.g * 0.5) return tone(w.b);
+    if (w.g < 0.5 && w.a > 0.04) bare = vec3(1.0, w.a * 0.8, 0.30 + 0.7 * w.a);
+  }
   int all = (uSplit > -1e5 ? px.y > uSplit : hash(vec2(c) * 1.7) < uTurn) ? uLookB : uLookA;
-  return see(own > -2 && all < 0 ? own : all, uv, c, id, col);
+  vec3 r = see(own > -2 && all < 0 ? own : all, uv, c, id, col);
+  return r.x > 0.0 ? r : bare;
 }
 
 void main() {
@@ -335,8 +350,13 @@ export class Stage {
   /** Where words are, css px. Two at most. */
   quiet: Rect[] = [];
   focus = { x: 0, y: 0 };
-  /** The street fills the page. Otherwise, on a wide one, it leaves room for words. */
-  fill = false;
+  /** Somebody in the round, and a camera that can go anywhere. Used instead of a video while `real`. */
+  readonly world: World; real = false;
+  /** Where on a page they stand, 0 to 1. */
+  anchor = 0.5; rise = 0.5;
+  /** Written beside whoever is being followed: what they are under. */
+  caption = "";
+  private leftReal = false;
   private left = { rect: [0, 0, 1, 1] as Rect, at: [0, 0, 1] as [number, number, number], box: [0, 0, 1, 1] as Rect, page: [0, 0, 1, 1] as Rect, focus: { x: 0, y: 0 }, dim: 0 };
   private burst = false;
   private from = FAINT; private turned = 1;
@@ -344,7 +364,7 @@ export class Stage {
   private tex: Record<string, WebGLTexture> = {}; private hist: WebGLTexture; private fbo: WebGLFramebuffer; private flip = 0; private head = 0; private owed = 0;
   private cellPx: [number, number] = [6, 10]; private dpr = 1;
   private src: Source | null = null; private rect: Rect = [0, 0, 1, 1]; private seen = -1;
-  private clock = 0; private caption = new Uint8Array(1);
+  private clock = 0; private written = new Uint8Array(1);
   private loose: Loose[] = []; private heap = new Int16Array(1); private phase: "" | "fall" | "gather" = ""; private settle = 1; private since = 0; private grid = new Uint8Array(4);
 
   /** Whether anything is in the air or in a heap. */
@@ -354,7 +374,7 @@ export class Stage {
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, powerPreference: "high-performance", preserveDrawingBuffer: process.env.NODE_ENV !== "production" });
     if (!gl) throw new Error("webgl2");
     this.gl = gl;
-    this.sense = new Program(gl, SENSE); this.state = new Program(gl, STATE); this.see = new Program(gl, LOOK); this.ink = new Program(gl, INK);
+    this.world = new World(gl); this.sense = new Program(gl, SENSE); this.state = new Program(gl, STATE); this.see = new Program(gl, LOOK); this.ink = new Program(gl, INK);
     gl.bindVertexArray(gl.createVertexArray());
     this.fbo = gl.createFramebuffer()!;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -392,9 +412,9 @@ export class Stage {
     this.make("atlas", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
     this.make("cells", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     this.make("over", gl.NEAREST); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.cols, this.rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    this.make("caption", gl.NEAREST); this.caption = new Uint8Array(this.cols * this.rows);
+    this.make("caption", gl.NEAREST); this.written = new Uint8Array(this.cols * this.rows);
     this.grid = new Uint8Array(this.cols * this.rows * 4);
-    this.word(); this.lay();
+    this.word(); this.world.resize(this.cols * 2, this.rows * 2, [this.cols * this.cw, this.rows * this.ch]); this.lay();
     // A heap is still a heap on a page of another size.
     if (this.phase === "fall") {
       const kx = this.cols / was[0], ky = this.rows / was[1]; this.heap = new Int16Array(this.cols);
@@ -426,12 +446,19 @@ export class Stage {
 
   setSource(s: Source | null): void { this.src = s; this.seen = -1; this.lay(); }
   lay(): void {
+    // Whoever is in the round is remembered in a square of the page that moves with them.
+    if (this.real) { const k = this.height * 1.06; this.rect = [this.width * this.anchor - k / 2, this.height * this.rise - k / 2, k, k]; this.pan = { x: 0, y: 0 }; this.dolly = 1; return; }
     const s = this.src; if (!s?.video.videoWidth) return;
-    const vw = s.video.videoWidth / (s.packed ? 2 : 1), vh = s.video.videoHeight, wide = s.packed && !this.fill && this.width > this.height * 1.15;
+    const vw = s.video.videoWidth / (s.packed ? 2 : 1), vh = s.video.videoHeight, wide = s.packed && this.width > this.height * 1.15;
     // On a wide page the street stands to the right of the words, whole.
     const k = wide ? Math.max((this.height * 1.1) / vh, (this.width * 0.66) / vw) : Math.max(this.width / vw, this.height / vh), w = vw * k, h = vh * k;
     this.rect = [wide ? this.width - w : (this.width - w) / 2, (this.height - h) * (s.packed ? 0.12 : 0.5), w, h];
   }
+
+  /** Change what is being looked at: somebody in the round, or a video. */
+  swap(real: boolean): void { this.real = real; this.seen = -1; this.lay(); }
+  /** Something on the page, as a box in what is remembered. */
+  toMemory([x, y, w, h]: Rect): { x: number; y: number; w: number; h: number } { const [a, b, c, d] = this.rect; return { x: (x - a) / c, y: (y - b) / d, w: w / c, h: h / d }; }
 
   /** Aim: put this point of the footage at this point of the page, as far as its edges allow. */
   aim(u: number, v: number, x: number, y: number, dolly: number): { x: number; y: number } {
@@ -480,6 +507,7 @@ export class Stage {
   leave(b: { x: number; y: number; w: number; h: number }, fx: number, fy: number): void {
     const gl = this.gl, [x, y, w, h] = this.toPage(b);
     this.left = { rect: [...this.rect], at: [this.pan.x, this.pan.y, this.dolly], box: [b.x, b.y, b.w, b.h], page: [x, y, w, h], focus: { x: x + w * fx, y: y + h * fy }, dim: this.dim };
+    this.leftReal = this.real;
     gl.viewport(0, 0, SIDE, SIDE); this.film(DEPTH);
     this.scene = THROUGH; this.zoom = 1; this.through = 0; this.boxes = [];
   }
@@ -549,6 +577,7 @@ export class Stage {
   }
 
   private upload(): boolean {
+    if (this.real) { this.lay(); this.world.draw(this.clock, this.tex.word); return true; }
     const s = this.src, v = s?.video; if (!s || !v || v.readyState < 2 || !v.videoWidth) return false;
     if (v.currentTime === this.seen) return true;
     if (this.seen < 0) this.lay();
@@ -579,7 +608,9 @@ export class Stage {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
     gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.hist, 0, layer); gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    this.bind(this.sense, ["video", "mask"]); gl.uniform1f(this.sense.u("uPacked"), this.src?.packed ? 1 : 0); gl.uniform1f(this.sense.u("uWhole"), this.whole ? 1 : 0);
+    this.bind(this.sense, ["video", "mask"]); gl.uniform1f(this.sense.u("uPacked"), this.real ? 2 : this.src?.packed ? 1 : 0);
+    if (this.real) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.world.out); }
+    gl.uniform4f(this.sense.u("uRect"), ...this.rect); gl.uniform2f(this.sense.u("uGrid"), this.cols * this.cw, this.rows * this.ch); gl.uniform1f(this.sense.u("uWhole"), this.whole ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -595,12 +626,12 @@ export class Stage {
   }
 
   private label(): void {
-    const { cols, rows, caption: d } = this, gl = this.gl;
+    const { cols, rows, written: d } = this, gl = this.gl;
     d.fill(0);
     const write = (x: number, y: number, s: string) => { if (this.quiet.some(([qx, qy, qw, qh]) => y > qy - this.ch && y < qy + qh && x < qx + qw && x + s.length * this.cw > qx)) return; const i0 = Math.round(x / this.cw), j = Math.floor(y / this.ch); if (j < 0 || j >= rows) return; for (let k = 0; k < s.length; k++) { const i = i0 + k; if (i >= 0 && i < cols) d[j * cols + i] = G(s[k]) + 1; } };
     if (this.scene === WATCH && this.lines > 0.5) for (const b of this.boxes) if (b.on > 0.9) {
       const [x, y, w, h] = this.toPage(b);
-      write(x, y - this.ch * 0.8, `id ${String(b.id % 100).padStart(2, "0")} `);
+      write(x, y - this.ch * 0.8, `id ${String(b.id % 100).padStart(2, "0")}${b.hot && this.caption ? ` ${this.caption}` : ""} `);
       if (b.hot) write(x, y + h + this.ch * 0.9, `x${Math.round(x + w / 2)} y${Math.round(y + h / 2)} `);
     }
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tex.caption);
@@ -614,9 +645,11 @@ export class Stage {
     this.label();
     this.target(this.tex.cells); gl.viewport(0, 0, this.cols, this.rows);
     this.bind(p, [`a${this.flip}`, `b${this.flip}`, "word", "caption"], true);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, this.world.out); gl.uniform1i(p.u("uWorld"), 5); gl.uniform2f(p.u("uGrid"), this.cols * this.cw, this.rows * this.ch);
+    gl.uniform1f(p.u("uReal"), this.real ? 1 : 0); gl.uniform1f(p.u("uLeftReal"), this.leftReal ? 1 : 0); gl.uniform1f(p.u("uApart"), this.real ? 0.15 : 0.055);
     let at = 0; const a: number[] = [], n: number[] = []; for (const g of TONES) { a.push(at); n.push(g.length); at += g.length; }
     gl.uniform1iv(p.u("uFrom"), a); gl.uniform1iv(p.u("uCount"), n);
-    gl.uniform4f(p.u("uRect"), ...this.rect); gl.uniform1f(p.u("uMirror"), this.src?.mirror ? 1 : 0); gl.uniform1f(p.u("uDolly"), this.dolly);
+    gl.uniform4f(p.u("uRect"), ...this.rect); gl.uniform1f(p.u("uMirror"), !this.real && this.src?.mirror ? 1 : 0); gl.uniform1f(p.u("uDolly"), this.dolly);
     gl.uniform2f(p.u("uPan"), this.pan.x, this.pan.y); gl.uniform2f(p.u("uView"), this.width, this.height); gl.uniform2f(p.u("uCell"), this.cw, this.ch);
     gl.uniform1f(p.u("uTime"), this.clock); gl.uniform1i(p.u("uScene"), this.scene); gl.uniform4fv(p.u("uQuiet"), this.hush()); gl.uniform1f(p.u("uScan"), this.scan);
     const l = this.left, f = this.scene === THROUGH ? l.focus : this.focus;
