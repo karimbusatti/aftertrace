@@ -6,7 +6,7 @@ const display = Syne({ subsets: ["latin"], weight: ["700"], variable: "--font-di
 
 const title = "Aftertrace: see what cameras see";
 const description =
-  "Aftertrace finds the people in a video, follows them, and turns them into surveillance art. Eight effects, on your own camera or clip. Nothing is uploaded.";
+  "Six things a camera has to get right to follow you, and how to break each one. Then try it on your own camera or clip: eight effects, nothing is uploaded.";
 
 export const metadata: Metadata = {
   title,
