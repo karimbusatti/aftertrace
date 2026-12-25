@@ -1,0 +1,55 @@
+<!doctype html><body style="margin:0;background:#181818"><script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+<script type="module">
+// Photographs somebody from half way round (they are the same on both sides). Three planes beside one another:
+// which way the surface faces across, which way it faces up, and how light it is by itself. Nothing is where the third is black.
+import * as T from 'three';
+const log=(...a)=>fetch('/log',{method:'POST',body:a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ')});
+window.onerror=(m,s,l)=>{log('ERR',m,l);document.title='done error '+m};window.onunhandledrejection=e=>{log('REJ',String(e.reason&&e.reason.stack||e.reason));document.title='done '+e.reason};
+const q=new URLSearchParams(location.search),only=q.get('n'),PITCH=40,TAG=q.get('tag')||'',Q=+(q.get('q')||.82),COLOR=q.get('color');
+const N=37,COLS=16,FW=224,FH=224,SS=4,SPAN=.86,TALL=.86,MID=1.42,ROWS=14,DEEP=60;const all=document.createElement('canvas');all.width=COLS*FW;all.height=ROWS*FH+DEEP*2;const ac=all.getContext('2d',{willReadFrequently:true});ac.fillStyle='#000';ac.fillRect(0,0,all.width,all.height);let pose=0;
+const list=(await (await fetch((q.get('l')||'/list.json')+'?'+Date.now())).json()).filter(p=>!only||p.name===only);
+const r=new T.WebGLRenderer({alpha:true,antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});r.setPixelRatio(1);r.setSize(FW*SS,FH*SS);r.setClearColor(0,0);r.outputColorSpace=T.LinearSRGBColorSpace;
+const FAR=5,cam=new T.PerspectiveCamera(2*Math.atan(TALL/2/FAR)*180/Math.PI,FW/FH,.1,50);
+const VS=`varying vec3 vP,vN;varying vec2 vU;varying float vH;void main(){vU=uv;vH=position.y;vec4 w=viewMatrix*modelMatrix*vec4(position,1.);vP=w.xyz;vN=mat3(viewMatrix*modelMatrix)*normal;gl_Position=projectionMatrix*w;}`;
+const FS=`uniform sampler2D map,nmap;uniform float fold,neck,lo,hi,face,color;varying vec3 vP,vN;varying vec2 vU;varying float vH;
+layout(location=1) out vec4 two;
+void main(){vec4 c=texture2D(map,vU);vec3 n=normalize(vN),e=normalize(-vP);if(dot(n,e)<0.)n=-n;
+ float head=smoothstep(neck-.02,neck+.02,vH);
+ vec3 px=dFdx(vP),py=dFdy(vP);vec2 ux=dFdx(vU),uy=dFdy(vU);float d=ux.x*uy.y-ux.y*uy.x;
+ if(abs(d)>1e-14){vec3 t=normalize((px*uy.y-py*ux.y)/d),b=normalize((py*ux.x-px*uy.x)/d);vec2 f=texture2D(nmap,vU).rg*2.-1.;n=normalize(n+(t*f.x+b*f.y)*fold*mix(1.,.35,head));}
+ float a=dot(c.rgb,vec3(.3,.59,.11));a=clamp((a-lo)/(hi-lo),0.,1.);
+ a=mix(a,mix(a,face,.8),head);                     // a face is only ever a shape
+ gl_FragColor=color>.5?vec4(c.rgb,1.):vec4(n*.5+.5,1.);two=vec4(a,0.,0.,1.);}`;
+const RT=new T.WebGLRenderTarget(FW*SS,FH*SS,{type:T.HalfFloatType,count:2,samples:0});RT.depthTexture=new T.DepthTexture(FW*SS,FH*SS,T.UnsignedIntType);
+const PS=new T.Scene(),PC=new T.OrthographicCamera(-1,1,1,-1,0,1),PM=new T.ShaderMaterial({glslVersion:T.GLSL3,depthTest:false,blending:T.NoBlending,uniforms:{n:{value:RT.textures[0]},a:{value:RT.textures[1]},d:{value:RT.depthTexture},plane:{value:0},gain:{value:1.2}},vertexShader:'out vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:`uniform sampler2D n,a,d;uniform int plane;uniform float gain;const float FAR=5.;in vec2 u;out vec4 o;
+float far(vec2 p){float z=texture(d,p).r*2.-1.;return 2.*.1*50./(50.1-z*49.9);}
+void main(){vec4 k=texture(n,u);if(k.a<.5){o=vec4(0.);return;}
+ if(plane==9){o=vec4(k.rgb,1.);return;}
+ if(plane==3){o=vec4(vec3(clamp(.5+(FAR-far(u)),0.,1.)),1.);return;}
+ if(plane<2){float v=plane==0?k.r:k.g;o=vec4(vec3(v),1.);return;}
+ // What stands in front of something darkens it. That is what tells an arm from the coat behind it.
+ float z=far(u),x=0.,w=0.;for(int i=0;i<128;i++){float r=sqrt((float(i)+.5)/128.),t=float(i)*2.39996;vec2 q=u+vec2(cos(t)/${SPAN.toFixed(3)},sin(t)/${TALL.toFixed(3)})*r*.11;float e=z-far(q);float s=1.-r*.6;w+=s;x+=s*smoothstep(.010,.05,e)*(1.-smoothstep(.30,.55,e));}
+ float open=pow(1.-min(x/w*1.25,1.),gain),t=texture(a,u).r*open;o=vec4(vec3(.2+.8*t),1.);}`});PS.add(new T.Mesh(new T.PlaneGeometry(2,2),PM));
+const S=new T.Scene();let boxes={};
+for(const p of list){
+ const raw=await(await fetch('/out/'+p.bin+'?'+Date.now())).arrayBuffer(),[n,m]=new Uint32Array(raw,0,2),g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array(raw,8,n*3),3));g.setAttribute('uv',new T.BufferAttribute(new Float32Array(raw,8+n*12,n*2),2));g.setAttribute('normal',new T.BufferAttribute(new Float32Array(raw,8+n*20,n*3),3));g.setIndex(new T.BufferAttribute(new Uint32Array(raw,8+n*32,m),1));
+ const tl=new T.TextureLoader(),load=async f=>{const t=await tl.loadAsync('/in/'+f);t.colorSpace=T.NoColorSpace;t.flipY=!p.flip;t.anisotropy=8;t.needsUpdate=true;return t},turn=new T.Group();
+ const mat=new T.ShaderMaterial({glslVersion:T.GLSL3,vertexShader:VS.replace(/varying/g,'out'),fragmentShader:FS.replace(/varying/g,'in').replace(/texture2D/g,'texture').replace(/gl_FragColor/g,'one').replace('layout(location=1)','layout(location=0) out vec4 one;layout(location=1)'),side:T.DoubleSide,uniforms:{map:{value:await load(p.map)},nmap:{value:await load(p.normal)},fold:{value:p.fold??1.4},neck:{value:p.neck},lo:{value:p.lo??.02},hi:{value:p.hi??.75},face:{value:p.face??.55},color:{value:COLOR?1:0}}});
+ turn.add(new T.Mesh(g,mat));S.add(turn);
+ const mid=MID,pi=PITCH*Math.PI/180;cam.position.set(0,mid+Math.sin(pi)*FAR,Math.cos(pi)*FAR);cam.lookAt(0,mid,0);cam.updateMatrixWorld();
+ const at=document.createElement('canvas');at.width=COLS*FW*(COLOR?1:3);at.height=ROWS*FH;const c=at.getContext('2d',{willReadFrequently:true});c.imageSmoothingQuality='high';c.fillStyle='#000';c.fillRect(0,0,at.width,at.height);
+ const canvas=(w,h)=>{const x=document.createElement('canvas');x.width=w;x.height=h;const k=x.getContext('2d',{willReadFrequently:true});k.imageSmoothingQuality='high';return k};
+ // Carried on outwards, smoothly, from where there is somebody: nothing sharp outside for the compression to spend anything on.
+ const fill=(src,w,h,dc,dx,dy)=>{const lv=[src];let a=w,b=h;while(a>2||b>2){a=Math.max(1,a>>1);b=Math.max(1,b>>1);const k=canvas(a,b);k.drawImage(lv[lv.length-1],0,0,a,b);lv.push(k.canvas)}
+  const o=canvas(w,h);o.fillStyle='#808080';o.fillRect(0,0,w,h);for(let i=lv.length-1;i>=0;i--)for(let n=0;n<(i?3:1);n++)o.drawImage(lv[i],0,0,w,h);dc.drawImage(o.canvas,dx,dy)};
+ const box=[];
+ for(let i=0;i<N;i++){turn.rotation.y=-i/72*Math.PI*2;S.updateMatrixWorld(true);r.setRenderTarget(RT);r.clear();r.render(S,cam);r.setRenderTarget(null);PM.uniforms.gain.value=p.gain??1.7;
+  const shot=(plane,w,h)=>{PM.uniforms.plane.value=plane;r.clear();r.render(PS,PC);let k=canvas(FW*2,FH*2);k.drawImage(r.domElement,0,0,FW*2,FH*2);const o=canvas(w,h);o.drawImage(k.canvas,0,0,w,h);return o};
+  const put=n=>[(n%COLS)*FW,Math.floor(n/COLS)*FH];
+  for(let k=0;k<2;k++)fill(shot(k,FW,FH).canvas,FW,FH,ac,...put((pose*3+k)*N+i));
+  ac.drawImage(shot(2,FW,FH).canvas,...put((pose*3+2)*N+i));
+  fill(shot(3,DEEP,DEEP).canvas,DEEP,DEEP,ac,i*DEEP,ROWS*FH+pose*DEEP);}
+ S.remove(turn);pose++;}
+all.style.cssText='display:block;width:1900px';document.body.append(all);
+const blob=await new Promise(z=>all.toBlob(z,'image/webp',Q));await fetch('/above.webp',{method:'POST',body:blob});log('above size',blob.size,all.width+'x'+all.height);document.title='done';
+</script>

@@ -1,0 +1,3 @@
+short.bin is the short-range face finder of MediaPipe (Google), Apache License 2.0,
+https://github.com/google-ai-edge/mediapipe . Its numbers are unchanged; tools/face/extract.py
+only wrote them down in another order. It finds faces. It does not know whose they are.

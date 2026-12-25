@@ -45,7 +45,7 @@ const mono = IBM_Plex_Mono({
 });
 
 const DESCRIPTION =
-  "An instrument for looking at what machine vision extracts from a moving image — and what it never understood in the first place.";
+  "Six things a camera has to get right to follow you, and how to break each one. Try it on your own camera. Nothing is uploaded.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://after-trace.com"),

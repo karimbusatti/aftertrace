@@ -6,6 +6,8 @@
  * separate shape is somebody, and keeps its number for as long as it can be
  * matched to the shape before. A number says nothing about who.
  */
+import { LOOKS_AT, type Face } from "./faces";
+
 export interface Seen { id: number; x: number; y: number; w: number; h: number; left: number }
 
 export interface Track { at: number; box: number[] }
@@ -25,6 +27,33 @@ export class Street {
     });
     return out;
   }
+}
+
+/** Whether there is a face, asked a few times a second. The answer is where, never whose. */
+export class FaceWatch {
+  state: "loading" | "ready" | "failed" = "loading";
+  private worker: Worker; private c: CanvasRenderingContext2D; private busy = false; private last = -1; private seen = -9; private best: Face | null = null;
+  constructor() {
+    const cv = document.createElement("canvas"); cv.width = cv.height = LOOKS_AT; this.c = cv.getContext("2d", { willReadFrequently: true })!;
+    this.worker = new Worker(new URL("./face.worker.ts", import.meta.url)); this.worker.onerror = () => { this.state = "failed"; };
+    this.worker.onmessage = (e: MessageEvent<"ready" | "failed" | Face[]>) => {
+      if (typeof e.data === "string") { this.state = e.data; return; }
+      this.busy = false; const [f] = e.data; if (!f) return;
+      // From the square it looked at back to the picture, and a little steadier than it says.
+      const [w, h, x, y] = this.fit, n: Face = { x: (f.x - x) / w, y: (f.y - y) / h, w: f.w / w, h: f.h / h, sure: f.sure }, o = this.last - this.seen < 0.6 ? this.best : null, k = o ? 0.6 : 1;
+      this.best = o ? { x: o.x + (n.x - o.x) * k, y: o.y + (n.y - o.y) * k, w: o.w + (n.w - o.w) * k, h: o.h + (n.h - o.h) * k, sure: n.sure } : n; this.seen = this.last;
+    };
+  }
+  private fit = [1, 1, 0, 0];
+  push(v: HTMLVideoElement, time: number): void {
+    if (this.busy || this.state !== "ready" || v.readyState < 2 || time - this.last < 0.2) return;
+    this.busy = true; this.last = time; const most = Math.max(v.videoWidth, v.videoHeight), w = v.videoWidth / most, h = v.videoHeight / most; this.fit = [w, h, (1 - w) / 2, (1 - h) / 2];
+    this.c.fillStyle = "#000"; this.c.fillRect(0, 0, LOOKS_AT, LOOKS_AT); this.c.drawImage(v, this.fit[2] * LOOKS_AT, this.fit[3] * LOOKS_AT, w * LOOKS_AT, h * LOOKS_AT);
+    const { data } = this.c.getImageData(0, 0, LOOKS_AT, LOOKS_AT); this.worker.postMessage(data, [data.buffer]);
+  }
+  /** The face there is now, if there is one. */
+  at(time: number): Face | null { return time - this.seen < 0.7 ? this.best : null; }
+  close(): void { this.worker.terminate(); }
 }
 
 const S = 48;

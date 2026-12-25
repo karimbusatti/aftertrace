@@ -1,7 +1,7 @@
 {
   "name": "Aftertrace",
   "short_name": "Aftertrace",
-  "description": "See what cameras see. Eight ways of looking at the people in a video, on your own camera or clip.",
+  "description": "See what cameras see. Six things a camera has to get right to follow you, and how to break each one.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#181818",

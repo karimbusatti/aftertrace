@@ -1,0 +1,61 @@
+<!doctype html><body style="margin:0;background:#181818"><script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+// Photographs somebody from every side: grey is how light they are, alpha is whether they are there.
+// The camera carries the light with it. No model leaves this machine, only these pictures.
+import * as T from 'three';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';import {OBJLoader} from 'three/addons/loaders/OBJLoader.js';import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';
+const log=(...a)=>fetch('/log',{method:'POST',body:a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ')});
+window.onerror=(m,s,l)=>log('ERR',m,l);window.onunhandledrejection=e=>log('REJ',String(e.reason&&e.reason.stack||e.reason));
+const N=72,COLS=9,ROWS=8,FW=160,FH=320,SS=4,SPAN=1.1,TALL=2.2,LOW=.1;
+const list=await (await fetch('/list.json?'+Date.now())).json();
+const r=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true,premultipliedAlpha:false});r.setPixelRatio(1);r.setSize(FW*SS,FH*SS);r.setClearColor(0,0);r.outputColorSpace=T.LinearSRGBColorSpace;
+const FAR=4.2,cam=new T.PerspectiveCamera(2*Math.atan(TALL/2/FAR)*180/Math.PI,FW/FH,.1,50);
+const VS=`varying vec3 vP,vN;varying vec2 vU;void main(){vU=uv;vec4 w=modelMatrix*vec4(position,1.);vP=w.xyz;vN=mat3(modelMatrix)*normal;gl_Position=projectionMatrix*viewMatrix*w;}`;
+const FS=`uniform sampler2D map,nmap;uniform float hasN,lo,hi,neck,flatY,fold;uniform vec3 key,fill;varying vec3 vP,vN;varying vec2 vU;
+void main(){vec4 c=texture2D(map,vU);if(c.a<.4)discard;vec3 n=normalize(vN),e=normalize(cameraPosition-vP);if(dot(n,e)<0.)n=-n;
+ vec3 px=dFdx(vP),py=dFdy(vP);vec2 ux=dFdx(vU),uy=dFdy(vU);float d=ux.x*uy.y-ux.y*uy.x;
+ if(hasN>.5&&abs(d)>1e-14){vec3 t=normalize((px*uy.y-py*ux.y)/d),b=normalize((py*ux.x-px*uy.x)/d);vec2 f;if(hasN>1.5)f=(texture2D(map,vU).gb*2.-1.)*vec2(1.,-1.);else f=texture2D(nmap,vU).rg*2.-1.;n=normalize(n+(t*f.x+b*f.y)*fold);}
+ float a=hasN>1.5?c.r:dot(c.rgb,vec3(.3,.59,.11));a=clamp((a-lo)/(hi-lo),0.,1.);
+ float head=smoothstep(neck-.02,neck+.03,vP.y);a=mix(a,.42,head*.85);            // a face is only ever a shape
+ float k=pow(max(0.,dot(n,key)*.88+.12),1.25),f=max(0.,dot(n,fill)),rim=pow(1.-max(0.,dot(n,e)),3.);
+ float t=(.035+1.05*k+.10*f)*mix(.5,1.12,pow(a,.8))+rim*.10;
+ gl_FragColor=vec4(vec3(clamp(t,0.,1.)),1.);}`;
+// What stands in front of something darkens it. That is what tells an arm from the coat behind it.
+const RT=new T.WebGLRenderTarget(FW*SS,FH*SS,{type:T.HalfFloatType});RT.depthTexture=new T.DepthTexture(FW*SS,FH*SS,T.UnsignedIntType);
+const PS=new T.Scene(),PC=new T.OrthographicCamera(-1,1,1,-1,0,1),PM=new T.ShaderMaterial({depthTest:false,transparent:false,blending:T.NoBlending,uniforms:{c:{value:RT.texture},d:{value:RT.depthTexture},lift:{value:.8}},vertexShader:'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',fragmentShader:`uniform sampler2D c,d;uniform float lift;varying vec2 u;
+float far(vec2 p){float z=texture2D(d,p).r*2.-1.;return 2.*.1*50./(50.1-z*49.9);}
+void main(){vec4 k=texture2D(c,u);if(k.a<.5){gl_FragColor=vec4(0.);return;}float z=far(u),o=0.,w=0.;
+ for(int i=0;i<96;i++){float r=sqrt((float(i)+.5)/96.),a=float(i)*2.39996;vec2 q=u+vec2(cos(a)/1.1,sin(a)/2.2)*r*.105;float e=z-far(q);float s=1.-r*.6;w+=s;o+=s*smoothstep(.012,.05,e)*(1.-smoothstep(.30,.55,e));}
+ o/=w;float t=k.r*pow(1.-min(o*1.25,1.),1.7);t=pow(clamp(t*1.36,0.,1.),lift);gl_FragColor=vec4(vec3(clamp(t,.035,1.)),1.);}`});PS.add(new T.Mesh(new T.PlaneGeometry(2,2),PM));
+async function person(p){
+ const g=new T.Group();
+ if(p.kind==='bin'){const raw=await(await fetch('/in/'+p.file+'.bin')).arrayBuffer(),d=new DataView(raw),n=d.getUint32(0,true),m=d.getUint32(4,true),P=[],Q=[],U=[],I=[];
+  for(let i=0;i<n;i++){const a=8+i*16;P.push(d.getInt16(a,true)/16000,d.getInt16(a+2,true)/16000,d.getInt16(a+4,true)/16000);Q.push(d.getInt8(a+8)/127,d.getInt8(a+9)/127,d.getInt8(a+10)/127);U.push(d.getUint16(a+12,true)/65535,1-d.getUint16(a+14,true)/65535)}
+  for(let i=0;i<m;i++)I.push(d.getUint16(8+n*16+i*2,true));const o=new T.BufferGeometry();o.setAttribute('position',new T.Float32BufferAttribute(P,3));o.setAttribute('normal',new T.Float32BufferAttribute(Q,3));o.setAttribute('uv',new T.Float32BufferAttribute(U,2));o.setIndex(I);
+  g.add(new T.Mesh(o,{map:await new T.TextureLoader().loadAsync('/in/'+p.file+'.webp')}));g.packed=true}
+ else if(p.kind==='glb'){const L=new GLTFLoader(),D=new DRACOLoader();D.setDecoderPath('/three/examples/jsm/libs/draco/');L.setDRACOLoader(D);g.add((await L.loadAsync('/in/'+p.file)).scene)}
+ else{const o=await new OBJLoader().loadAsync('/in/'+p.file),tl=new T.TextureLoader(),map=await tl.loadAsync('/in/'+p.map),nm=p.normal?await tl.loadAsync('/in/'+p.normal):null;o.traverse(x=>{if(x.isMesh)x.material={map,normalMap:nm}});g.add(o)}
+ g.updateMatrixWorld(true);return g}
+const S=new T.Scene(),out={};
+for(const p of list){
+ const g=await person(p),turn=new T.Group();turn.add(g);S.add(turn);
+ if(p.up==='z')g.rotation.x=-Math.PI/2;g.rotation.y=(p.face||0)*Math.PI/180;g.updateMatrixWorld(true);
+ let b=new T.Box3().setFromObject(g),k=(p.tall||1.75)/(b.max.y-b.min.y);g.scale.setScalar(k);g.updateMatrixWorld(true);b=new T.Box3().setFromObject(g);
+ g.position.set(-(b.min.x+b.max.x)/2,-b.min.y,-(b.min.z+b.max.z)/2);
+ // The middle of the feet and hips, not of a raised elbow.
+ let faces=0;g.traverse(x=>{if(!x.isMesh)return;if(!x.geometry.attributes.normal)x.geometry.computeVertexNormals();faces+=(x.geometry.index?x.geometry.index.count:x.geometry.attributes.position.count)/3;
+  const m=x.material,t=m.map,nm=m.normalMap||null;if(t){t.colorSpace=T.NoColorSpace;t.anisotropy=8;t.needsUpdate=true}if(nm){nm.colorSpace=T.NoColorSpace}
+  x.material=new T.ShaderMaterial({vertexShader:VS,fragmentShader:FS,side:T.DoubleSide,uniforms:{map:{value:t},nmap:{value:nm||t},hasN:{value:g.packed?2:nm?1:0},lo:{value:p.lo??.02},hi:{value:p.hi??.75},neck:{value:(p.neck??.865)*(p.tall||1.75)},flatY:{value:0},fold:{value:p.fold??1.6},key:{value:new T.Vector3()},fill:{value:new T.Vector3()}}})});
+ const at=document.createElement('canvas');at.width=COLS*FW;at.height=ROWS*FH;const c=at.getContext('2d');c.imageSmoothingQuality='high';
+ cam.position.set(0,TALL/2-LOW,FAR);cam.lookAt(0,TALL/2-LOW,0);cam.updateMatrixWorld();
+ const K=new T.Vector3(-.80,.50,.34).normalize(),F=new T.Vector3(.9,.1,.25).normalize();
+ for(let i=0;i<N;i++){turn.rotation.y=-i/N*Math.PI*2;S.updateMatrixWorld(true);g.traverse(x=>{if(x.isMesh){x.material.uniforms.key.value.copy(K);x.material.uniforms.fill.value.copy(F)}});PM.uniforms.lift.value=p.lift??.78;r.setRenderTarget(RT);r.clear();r.render(S,cam);r.setRenderTarget(null);r.render(PS,PC);c.drawImage(r.domElement,(i%COLS)*FW,Math.floor(i/COLS)*FH,FW,FH)}
+ const all=c.getImageData(0,0,at.width,at.height).data,box=[];
+ for(let i=0;i<N;i++){let x0=FW,y0=FH,x1=0,y1=0;for(let y=0;y<FH;y+=2)for(let x=0;x<FW;x+=2)if(all[((Math.floor(i/COLS)*FH+y)*at.width+(i%COLS)*FW+x)*4+3]>128){x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y)}box.push([x0/FW,y0/FH,x1/FW,y1/FH].map(v=>Math.round(v*255)))}
+ out[p.name]=box.flat();
+ const blob=await new Promise(q=>at.toBlob(q,'image/webp',p.q||.72));await fetch('/'+p.name+'.webp',{method:'POST',body:blob});
+ log(p.name,'faces',Math.round(faces),'webp',blob.size,'size',[b.max.x-b.min.x,b.max.y-b.min.y,b.max.z-b.min.z].map(v=>+v.toFixed(2)));
+ S.remove(turn);
+ const im=document.createElement('canvas');im.width=8*FW;im.height=FH;const q=im.getContext('2d');q.fillStyle='#181818';q.fillRect(0,0,8*FW,FH);for(let i=0;i<8;i++)q.drawImage(at,((i*9)%COLS)*FW,Math.floor(i*9/COLS)*FH,FW,FH,i*FW,0,FW,FH);im.style.display='block';document.body.append(im);
+}
+await fetch('/scans.json',{method:'POST',body:JSON.stringify(out)});document.title='baked';log('ok');
+</script>
